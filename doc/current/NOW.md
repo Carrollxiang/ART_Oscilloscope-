@@ -4,13 +4,17 @@ status: active
 scope: project.current-state
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-11-16"
+last_verified: "2026-11-17"
 applies_to: master@c283021c01601d59bee7478596f860049da78ba8, code baseline excluding documentation migration
 source: project-maintained
 source_commit: c283021c01601d59bee7478596f860049da78ba8
 ---
 
 # 当前项目状态
+
+## 本地工作树说明已合并
+
+按用户要求，2026-11-17 的本地改动、操作、当前验证结果与剩余工作统一在 [doc/README.md](../README.md) 维护。下方保留最初仓库的已提交基线和历史记录。
 
 本页是已提交代码状态的唯一权威快照，不代替接口规范。文档整理随本次文档提交纳入版本管理，功能代码基线见下述 commit。
 

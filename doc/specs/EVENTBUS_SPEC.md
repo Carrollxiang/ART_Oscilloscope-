@@ -4,7 +4,7 @@ status: active
 scope: runtime.eventbus-contract
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-10-05"
+last_verified: "2026-11-17"
 applies_to: ART Oscilloscope v0.9.3
 source: project-maintained
 source_commit: c283021c01601d59bee7478596f860049da78ba8
@@ -30,6 +30,20 @@ maxsize 是每个订阅队列的容量，不是全 topic 共用容量。
 | `feedback.worker.command` | FeedbackCommand | 32 | block | FeedbackPanel/批量加载 → FeedbackCommandWorker |
 | `feedback.status` | FeedbackStatusSnapshot | 2 | drop_oldest | FeedbackManager → UIBridge → FeedbackPanel |
 | `runtime.metrics` | RuntimeMetricsSnapshot | 2 | drop_oldest | ScopeApp 周期任务 → 诊断消费者预留 |
+| `power.command`（仿真） | PowerCommand(payload, response Future, expires_at) | 16 | drop_newest | RPyC handler → ART 意图消费者 |
+| `power.status`（仿真） | dict：目标、实测、generation、状态、原因 | 2 | drop_oldest | PowerFeedbackManager → 状态消费者 |
+
+原生 power.command 有独立结果 Future：队列内过期时间 2 秒，WindowRuntime 的 RPyC handler 最多等 6 秒。
+满队列不返回成功；未开始的超时命令取消，已开始的远端调用不能回滚，须查询状态。这不改变通用 EventBus.publish 语义。
+
+原生主控动作是 prepare_rabi(target_rabi_mhz)、window_mode(generation)、cycle(generation, pulse_us)、hold/off(generation 可选)。set(PowerIntent) 保留手动调试。
+prepare_rabi 的接收确认包含 generation、preparation（record_id、目标 Rabi、PD 目标/测量窗、RF、稳定条件、证据来源）和 ready=false。PID 增益不属于历史查询结果。
+ART 连续稳定后通过相同 power.status / status_json 返回 ready=true；采样陈旧、失稳、暂停或进入窗口扫描后不再表示准备许可。
+ready_meaning 明确仅确认历史 PD 目标，不表示原子 Rabi 已测量。主控须核对 generation，再请求 window_mode 获得最终许可。
+cycle 返回采集快照与该帧反馈完成后的状态；旧 generation、窗口不匹配、反馈故障均不接受该点。
+power.status 包含 state、phase(cw/windows/monitor)、generation、target_mw、setpoint_mw、measured_mw、frequency_hz、reason、稳定时长/采样年龄、window_updates、held_frames、measurement_key、last_valid_window_sequence。
+窗口状态为 window_feedback。UIBridge 在原生入口每 50 ms 轮询，触发间隔无帧时也更新状态。
+模拟 ConfigChange.art_params 附 simulation_mode 和 response Future，由 ConfigWorker 确认；普通硬件配置仍没有通用 ack。
 
 `device.status` 是计划项，当前没有注册；健康回调现走 ScopeApp → Qt signal。不能把它列为已交付 topic。
 
@@ -48,6 +62,10 @@ EventBus 是线程安全的进程内 pub/sub，没有网络或跨进程传输功
 ## 测量结果载荷
 
 `frame.fitted` 的 `FittedSnapshot` 自 v0.9.2 起包含 `invalid_reasons: dict[str, str]`，以测量 tag 映射本帧无效原因；有效的标量与比值放在 `event_measurements: dict[str, float]`，无效项不在其中。其余字段为 `sequence_num`、`timestamp` 和 `pipeline_latency_ms`。`as_flat_dict()` 只返回有效测量值副本，`get_invalid(tag)` 读取无效原因。FeedbackManager 分发时先查无效原因，命中则调用 `report_invalid()` 暂停对应 worker，该帧不进入 PID；详见 [反馈规范](FEEDBACK_SPEC.md)。topic 名称和队列参数没有变化。
+
+RawFrame.feedback_windows：None 保持普通采集/CW 旧行为；空列表仅监控；非空列表为 (channel, start_ms, end_ms)，通道从 0 开始。
+处理器计算所有监控测量，单独产生 FittedSnapshot.feedback_allowed_tags：标量整个测量窗须落在授权区间，比值两源须同时授权。
+该字段 None 兼容旧反馈，空集合不推进 PID、不因暗窗口比值无效而暂停。
 
 ## 控制载荷
 

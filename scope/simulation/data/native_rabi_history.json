@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "context_id": "native-blue-fixed-ir80-pd1v1mw-v1",
+  "simulation_only": true,
+  "records": [
+    {
+      "record_id": "native-6e388b03f974-g1",
+      "recorded_at": "2026-11-17T13:51:05.475802+00:00",
+      "status": "completed_simulation_scan",
+      "target_rabi_mhz": 3.0,
+      "pd_target_v": 0.432,
+      "frequency_hz": 82149948.9872811,
+      "measurement": {
+        "tag": "m18",
+        "channel": 4,
+        "feature": "Mean",
+        "start_ms": 96.0,
+        "end_ms": 103.0
+      },
+      "settling": {
+        "ramp_s": 0.1,
+        "tolerance_mw": 0.01,
+        "settle_s": 0.15,
+        "timeout_s": 10
+      },
+      "evidence": {
+        "source": "native_rabi_history_scan.json",
+        "sha256": "6e388b03f9743d1d8c3c3c2be31e7a188c8feccedb4f2a57e2518dc390302604",
+        "group": 1,
+        "completed_points": 25,
+        "simulation_only": true,
+        "note": "Historical requested condition; actual Rabi was not fitted or certified"
+      },
+      "rabi_verified": false
+    },
+    {
+      "record_id": "native-6e388b03f974-g2",
+      "recorded_at": "2026-11-17T13:51:05.475802+00:00",
+      "status": "completed_simulation_scan",
+      "target_rabi_mhz": 4.0,
+      "pd_target_v": 0.7680000000000001,
+      "frequency_hz": 81209346.30534562,
+      "measurement": {
+        "tag": "m18",
+        "channel": 4,
+        "feature": "Mean",
+        "start_ms": 96.0,
+        "end_ms": 103.0
+      },
+      "settling": {
+        "ramp_s": 0.1,
+        "tolerance_mw": 0.01,
+        "settle_s": 0.15,
+        "timeout_s": 10
+      },
+      "evidence": {
+        "source": "native_rabi_history_scan.json",
+        "sha256": "6e388b03f9743d1d8c3c3c2be31e7a188c8feccedb4f2a57e2518dc390302604",
+        "group": 2,
+        "completed_points": 25,
+        "simulation_only": true,
+        "note": "Historical requested condition; actual Rabi was not fitted or certified"
+      },
+      "rabi_verified": false
+    },
+    {
+      "record_id": "native-6e388b03f974-g3",
+      "recorded_at": "2026-11-17T13:51:05.475802+00:00",
+      "status": "completed_simulation_scan",
+      "target_rabi_mhz": 5.0,
+      "pd_target_v": 1.2,
+      "frequency_hz": 80000000.0,
+      "measurement": {
+        "tag": "m18",
+        "channel": 4,
+        "feature": "Mean",
+        "start_ms": 96.0,
+        "end_ms": 103.0
+      },
+      "settling": {
+        "ramp_s": 0.1,
+        "tolerance_mw": 0.01,
+        "settle_s": 0.15,
+        "timeout_s": 10
+      },
+      "evidence": {
+        "source": "native_rabi_history_scan.json",
+        "sha256": "6e388b03f9743d1d8c3c3c2be31e7a188c8feccedb4f2a57e2518dc390302604",
+        "group": 3,
+        "completed_points": 25,
+        "simulation_only": true,
+        "note": "Historical requested condition; actual Rabi was not fitted or certified"
+      },
+      "rabi_verified": false
+    }
+  ]
+}

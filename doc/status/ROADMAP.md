@@ -4,7 +4,7 @@ status: active
 scope: project.roadmap
 authority: supporting
 owner: ART Oscilloscope maintainers
-last_verified: "2026-10-05"
+last_verified: "2026-11-17"
 applies_to: ART Oscilloscope development direction
 source: project-maintained
 source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
@@ -29,6 +29,9 @@ source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
 | 2026-10-05 文档整理 | 单一导航/状态/待办，分类目录、生命周期元数据与治理校验 |
 
 ## 后续推进顺序
+
+光功率控制按“原 ART + DDSControl + 总时序的三个原生窗口 → 目标 Rabi / 历史 PD 查询 / READY 握手 → 双路 PD 与 ART 测量窗口映射 → DDSdef/TTL 同步 → 真机联调”推进。
+本机入口见 [光功率仿真指南](../guides/POWER_SIMULATION.md)；真机验收不由仿真替代。
 
 先处理 UI 硬件诊断、设备状态 topic、配置应用确认和控制命令可靠性；再完成真实目标服务兼容性、UI 全流程及可追溯长跑验收。新的测量特征、存储和 Web/批量反馈扩展按实际需求安排，不在文档整理中顺手实现。
 

@@ -88,6 +88,10 @@ class MeasurementProcessor:
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
     
+    def get_specs(self) -> list[MeasurementSpec]:
+        with self._lock:
+            return list(self._specs)
+
     def set_specs(self, specs: list[MeasurementSpec]):
         """运行时更新测量规格（线程安全）"""
         with self._lock:
@@ -169,11 +173,21 @@ class MeasurementProcessor:
                 measurements[spec.tag] = value
         
         latency_ms = (time.monotonic() - t0) * 1000
+        allowed = None
+        if frame.feedback_windows is not None:
+            allowed = {s.tag for s in scalar_specs if s.tag in measurements and any(
+                s.channel == ch and s.start_ms >= begin and
+                (s.end_ms if s.end_ms > 0 else frame.duration*1000) <= end
+                for ch, begin, end in frame.feedback_windows)}
+            allowed.update(s.tag for s in ratio_specs if
+                           s.numerator_tag in allowed and s.denominator_tag in allowed)
         snap = FittedSnapshot(
             sequence_num=frame.sequence_num,
             event_measurements=measurements,
             invalid_reasons=invalid_reasons,
             pipeline_latency_ms=latency_ms,
+            feedback_allowed_tags=None if allowed is None else frozenset(allowed),
+            captured_at=frame.timestamp,
         )
         self._event_bus.publish("frame.fitted", snap)
         

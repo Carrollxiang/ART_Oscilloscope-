@@ -37,6 +37,8 @@ class FittedSnapshot:
     # 元信息
     timestamp: float = field(default_factory=time.monotonic)
     pipeline_latency_ms: float = 0.0
+    feedback_allowed_tags: Optional[frozenset[str]] = None
+    captured_at: Optional[float] = None  # 原始帧采集结束时间，使用同一进程的单调时钟
 
     def get(self, key: str) -> Optional[float]:
         """

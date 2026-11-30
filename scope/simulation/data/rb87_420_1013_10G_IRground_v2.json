@@ -1,0 +1,860 @@
+{
+  "schema_version": 1,
+  "setup_id": "rb87-clock-420-1013-10G-IRground-v2",
+  "source_files": [
+    "robust_results/cz_420_1013_20261014/atomic_parameters.json",
+    "robust_results/cz_420_1013_linear_20261015/final_nominal.json"
+  ],
+  "units": {
+    "time": "us",
+    "frequency": "MHz (cycles/us)",
+    "phase": "rad",
+    "hamiltonian": "multiply MHz matrix by 2*pi for rad/us",
+    "magnetic_field": "G"
+  },
+  "atom": {
+    "isotope": "Rb87",
+    "nuclear_spin": 1.5,
+    "basis": [
+      "g0",
+      "g1",
+      "e0",
+      "e1",
+      "e2",
+      "rA",
+      "rB"
+    ],
+    "logical_states": {
+      "g0": "5S1/2, F~1, mF=0 at 10G",
+      "g1": "5S1/2, F~2, mF=0 at 10G"
+    },
+    "intermediate_states": "6P3/2, mF=1, HFS+Zeeman eigenstates ordered by increasing energy",
+    "rydberg_states": {
+      "rA": {
+        "n": 68,
+        "l": 2,
+        "j": 2.5,
+        "mj": 2.5,
+        "mI": -0.5
+      },
+      "rB": {
+        "n": 68,
+        "l": 2,
+        "j": 2.5,
+        "mj": 1.5,
+        "mI": 0.5
+      }
+    }
+  },
+  "magnetic_field": {
+    "magnitude_G": 10.0,
+    "quantization_axis": "+z along bias field",
+    "noise_included": false,
+    "gradient_included": false
+  },
+  "lasers": {
+    "blue": {
+      "reference_frequency_THz": 713.283124,
+      "polarization_q": 1,
+      "envelope": "ideal rectangular gate, constant amplitude within gate",
+      "phase_control": true
+    },
+    "ir": {
+      "polarization_q": 1,
+      "envelope": "always on during modeled gate",
+      "phase_control": false,
+      "bare_target_frequency_MHz": 295998749.38856137,
+      "polarizability_evaluation_frequency_MHz": 295998749.4,
+      "carrier_rule": "bare_target - ac_ground_MHz[1] - ac_ground_IR_MHz[1] + ac_rydberg_MHz[0] + d_MHz"
+    },
+    "illumination": "identical coherent drive and common per-beam noise on both atoms",
+    "absolute_power_W": null,
+    "waist_m": null
+  },
+  "calibration": {
+    "measured_effective_Rabi_MHz": 5.0,
+    "equal_selected_arm_Rabi_MHz": 131.30361310444343,
+    "blue_stretched_reference_Rabi_MHz": 185.31162544597646,
+    "target_ground_component": 0.708555724922515,
+    "method": "second-order measured 5 MHz calibration; selected arms assumed equal, not independently measured"
+  },
+  "hamiltonian_inputs": {
+    "ground_relative_energy_MHz": [
+      -6834.740125269702,
+      0.0
+    ],
+    "intermediate_detuning_from_g1_MHz": [
+      1828.6266802720538,
+      1771.114912181286,
+      1684.7989815391875
+    ],
+    "blue_Rabi_MHz_rows_e_columns_g": [
+      [
+        -91.69700693404648,
+        -1.9493295022156252
+      ],
+      [
+        119.35854642275807,
+        79.44184467190661
+      ],
+      [
+        13.85047403855548,
+        128.94088625263126
+      ]
+    ],
+    "ir_Rabi_MHz_rows_e_columns_r": [
+      [
+        -46.826780897331126,
+        60.45693289732538
+      ],
+      [
+        99.56264567488775,
+        -27.105860031304385
+      ],
+      [
+        71.66010739101269,
+        77.16615129174482
+      ]
+    ],
+    "blue_far_ground_shift_MHz": [
+      0.0009390853303670177,
+      0.0009286741811016519
+    ],
+    "ir_far_ground_shift_MHz": [
+      -2.2264298372815756,
+      -2.22612755099913
+    ],
+    "rydberg_rotating_energy_at_d0_MHz": [
+      -1.3278189879099864,
+      -18.137242431749172
+    ],
+    "pair_interaction_MHz": 1000.0,
+    "pair_interaction_rule": "positive scalar on every rA/rB double-Rydberg product state"
+  },
+  "noise": {
+    "variable": "fractional optical power error",
+    "range": [
+      -0.02,
+      0.02
+    ],
+    "time_model": "constant within gate, varies between gates",
+    "field_scaling": "sqrt(1+epsilon)",
+    "far_shift_scaling": "1+epsilon",
+    "objectives": [
+      "blue-only",
+      "ir-only"
+    ],
+    "joint_robustness_required": false
+  },
+  "control_profile_this_conversation": {
+    "duration_max_us": 0.4,
+    "fourier_order_max": 3,
+    "total_phase_speed_max_rad_per_us": 10.0,
+    "linear_phase_term_allowed": true,
+    "fixed_nominal_ir_detuning_allowed": true,
+    "fixed_identical_local_Z_allowed": true,
+    "note": "400ns Fourier3 profile of this conversation, not an atomic constant or another task duration limit"
+  },
+  "example_pulse": {
+    "source": "robust_results/cz_420_1013_linear_20261015/final_nominal.json",
+    "purpose": "zero-noise optimized example, not power-robust or globally optimal",
+    "x_order": [
+      "T_us",
+      "d_MHz",
+      "theta_rad",
+      "a1",
+      "b1",
+      "a2",
+      "b2",
+      "a3",
+      "b3",
+      "q",
+      "ell_rad_per_us"
+    ],
+    "x": [
+      0.39999999999991254,
+      1.9190833113520422,
+      2.373261271413391,
+      0.3697749140330177,
+      0.030886034168007497,
+      0.0033435052894796456,
+      0.0005624672876713032,
+      -0.017429130769842323,
+      -0.004450377153610323,
+      1.9734742366177613,
+      -0.13592900006950986
+    ],
+    "phase": {
+      "T_us": 0.39999999999991254,
+      "f0_MHz": 4.9336855915454825,
+      "linear_rate_rad_per_us": -0.13592900006950986,
+      "linear_frequency_shift_MHz": -0.02163377227060108,
+      "a": [
+        0.3697749140330177,
+        0.0033435052894796456,
+        -0.017429130769842323
+      ],
+      "b": [
+        0.030886034168007497,
+        0.0005624672876713032,
+        -0.004450377153610323
+      ],
+      "max_total_rate": 9.9999999999
+    },
+    "IR_carrier_THz": 295.99875263546363
+  },
+  "approximations": [
+    "equal selected arms inferred from measured 5MHz; not independent intensity calibration",
+    "rectangular 420 gate; 1013 always on; no calibrated edge response provided",
+    "68D hyperfine ignored; nuclear Zeeman retained; both near-resonant mj channels included",
+    "all Rydberg pair states assigned scalar +1000MHz interaction",
+    "fixed carrier detuning allowed as nominal calibration; blue phase only",
+    "coherent model; no scattering/decay; no additional logical pi pulses",
+    "IR ground polarizability includes 5S->nP n=5..30, rotating and counter-rotating sigma components; far-detuned excited HFS unresolved"
+  ],
+  "atomic_snapshot": {
+    "field_G": 10.0,
+    "blue_frequency_THz": 713.283124,
+    "effective_Rabi_MHz": 5.0,
+    "duration_max_us": 0.4,
+    "interaction_MHz": 1000.0,
+    "phase_speed_max_rad_per_us": 10.0,
+    "fourier_order": 3,
+    "equal_selected_arm_Rabi_MHz": 131.30361310444343,
+    "blue_stretched_reference_Rabi_MHz": 185.31162544597646,
+    "target_ground_component": 0.708555724922515,
+    "ground_energies_MHz": [
+      -4271.705388997887,
+      2563.0347362718144
+    ],
+    "ac_ground_MHz": [
+      -1.1316497556841698,
+      3.3592952926267166
+    ],
+    "ac_rydberg_MHz": [
+      2.460986729537573,
+      1.5015208580119959
+    ],
+    "rydberg_zeeman_relative_MHz": [
+      0.0,
+      -16.809423443839187
+    ],
+    "two_photon_Rabi_MHz": [
+      [
+        1.5624079921204659,
+        -0.6811046299468193
+      ],
+      [
+        5.0,
+        2.3245246088428977
+      ]
+    ],
+    "channels": [
+      {
+        "j": 0.5,
+        "detuning_from_g1_MHz": [
+          2325614.7502445206,
+          2325344.836514967
+        ],
+        "blue_per_equal_arm": [
+          [
+            -0.346105940456834,
+            0.34468896540071053
+          ],
+          [
+            -0.6207857952995015,
+            0.6182442671593774
+          ]
+        ],
+        "IR_per_equal_arm": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0
+          ]
+        ]
+      },
+      {
+        "j": 1.5,
+        "detuning_from_g1_MHz": [
+          1828.6266802720538,
+          1771.114912181286,
+          1684.7989815391875
+        ],
+        "blue_per_equal_arm": [
+          [
+            -0.6983585962795061,
+            -0.014845970008952162
+          ],
+          [
+            0.9090271288103562,
+            0.6050240567920688
+          ],
+          [
+            0.10548433292188492,
+            0.9820056219631003
+          ]
+        ],
+        "IR_per_equal_arm": [
+          [
+            -0.3566297970801724,
+            0.46043617131263437
+          ],
+          [
+            0.7582628026823007,
+            -0.20643651298265073
+          ],
+          [
+            0.5457588385935105,
+            0.587692520162139
+          ]
+        ]
+      }
+    ],
+    "assumptions": [
+      "equal selected arms inferred from measured 5MHz; not independent intensity calibration",
+      "rectangular 420 gate; 1013 always on; no calibrated edge response provided",
+      "68D hyperfine ignored; nuclear Zeeman retained; both near-resonant mj channels included",
+      "all Rydberg pair states assigned scalar +1000MHz interaction",
+      "fixed carrier detuning allowed as nominal calibration; blue phase only",
+      "coherent model; no scattering/decay; no additional logical pi pulses",
+      "IR ground polarizability includes 5S->nP n=5..30, rotating and counter-rotating sigma components; far-detuned excited HFS unresolved"
+    ],
+    "ac_ground_IR_MHz": [
+      -2.2264298372815756,
+      -2.22612755099913
+    ],
+    "IR_reference_dipole_ea0": 0.015100681647494752,
+    "IR_ground_shift_terms": [
+      {
+        "n": 5,
+        "j": 0.5,
+        "frequency_MHz": 377107433.2592137,
+        "reduced_dipole_ea0": 4.2321,
+        "ground_shift_MHz": [
+          -0.7819526804065521,
+          -0.776992241263896
+        ]
+      },
+      {
+        "n": 5,
+        "j": 1.5,
+        "frequency_MHz": 384230353.2225151,
+        "reduced_dipole_ea0": 5.9783,
+        "ground_shift_MHz": [
+          -1.4392653616892948,
+          -1.4439218466352202
+        ]
+      },
+      {
+        "n": 6,
+        "j": 0.5,
+        "frequency_MHz": 710960240.3952848,
+        "reduced_dipole_ea0": 0.333,
+        "ground_shift_MHz": [
+          -0.0011907775374942525,
+          -0.0011867329940093993
+        ]
+      },
+      {
+        "n": 6,
+        "j": 1.5,
+        "frequency_MHz": 713283928.0569284,
+        "reduced_dipole_ea0": 0.541,
+        "ground_shift_MHz": [
+          -0.0031204459444388586,
+          -0.003125805210018214
+        ]
+      },
+      {
+        "n": 7,
+        "j": 0.5,
+        "frequency_MHz": 834472896.013129,
+        "reduced_dipole_ea0": 0.11499999999999999,
+        "ground_shift_MHz": [
+          -0.0001143907852762934,
+          -0.0001140595524636679
+        ]
+      },
+      {
+        "n": 7,
+        "j": 1.5,
+        "frequency_MHz": 835524866.4127905,
+        "reduced_dipole_ea0": 0.202,
+        "ground_shift_MHz": [
+          -0.0003515980475412661,
+          -0.00035211312244609263
+        ]
+      },
+      {
+        "n": 8,
+        "j": 0.5,
+        "frequency_MHz": 894437838.4697964,
+        "reduced_dipole_ea0": 0.05899999999999999,
+        "ground_shift_MHz": [
+          -2.7573607728617828e-05,
+          -2.7499101689649115e-05
+        ]
+      },
+      {
+        "n": 8,
+        "j": 1.5,
+        "frequency_MHz": 895002845.0572045,
+        "reduced_dipole_ea0": 0.111,
+        "ground_shift_MHz": [
+          -9.7321755562111e-05,
+          -9.74548154476077e-05
+        ]
+      },
+      {
+        "n": 9,
+        "j": 0.5,
+        "frequency_MHz": 928125650.6989965,
+        "reduced_dipole_ea0": 0.061105494366249014,
+        "ground_shift_MHz": [
+          -2.8254124760354274e-05,
+          -2.8180543309542302e-05
+        ]
+      },
+      {
+        "n": 9,
+        "j": 1.5,
+        "frequency_MHz": 928463610.9710912,
+        "reduced_dipole_ea0": 0.10649237352036181,
+        "ground_shift_MHz": [
+          -8.560763749607758e-05,
+          -8.57204485249537e-05
+        ]
+      },
+      {
+        "n": 10,
+        "j": 0.5,
+        "frequency_MHz": 948957277.3211133,
+        "reduced_dipole_ea0": 0.04481250963694447,
+        "ground_shift_MHz": [
+          -1.4788958414807137e-05,
+          -1.4751287171333147e-05
+        ]
+      },
+      {
+        "n": 10,
+        "j": 1.5,
+        "frequency_MHz": 949175313.8708078,
+        "reduced_dipole_ea0": 0.07906709120226137,
+        "ground_shift_MHz": [
+          -4.593841715876341e-05,
+          -4.599762796983142e-05
+        ]
+      },
+      {
+        "n": 11,
+        "j": 0.5,
+        "frequency_MHz": 962737957.776535,
+        "reduced_dipole_ea0": 0.034855569333528645,
+        "ground_shift_MHz": [
+          -8.791959352180388e-06,
+          -8.76988373692542e-06
+        ]
+      },
+      {
+        "n": 11,
+        "j": 1.5,
+        "frequency_MHz": 962886738.6006292,
+        "reduced_dipole_ea0": 0.06202658627881204,
+        "ground_shift_MHz": [
+          -2.7783987597506756e-05,
+          -2.781928725272299e-05
+        ]
+      },
+      {
+        "n": 12,
+        "j": 0.5,
+        "frequency_MHz": 972327468.0974593,
+        "reduced_dipole_ea0": 0.028215310244277907,
+        "ground_shift_MHz": [
+          -5.692619532584341e-06,
+          -5.67846662218827e-06
+        ]
+      },
+      {
+        "n": 12,
+        "j": 1.5,
+        "frequency_MHz": 972433482.4859817,
+        "reduced_dipole_ea0": 0.05051922710925945,
+        "ground_shift_MHz": [
+          -1.821317190647379e-05,
+          -1.8236083914433134e-05
+        ]
+      },
+      {
+        "n": 13,
+        "j": 0.5,
+        "frequency_MHz": 979268940.3140941,
+        "reduced_dipole_ea0": 0.023506818647317646,
+        "ground_shift_MHz": [
+          -3.917516086974935e-06,
+          -3.907845280757113e-06
+        ]
+      },
+      {
+        "n": 13,
+        "j": 1.5,
+        "frequency_MHz": 979347129.0283766,
+        "reduced_dipole_ea0": 0.04228079129380832,
+        "ground_shift_MHz": [
+          -1.264911408632623e-05,
+          -1.26649138763644e-05
+        ]
+      },
+      {
+        "n": 14,
+        "j": 0.5,
+        "frequency_MHz": 984455112.576338,
+        "reduced_dipole_ea0": 0.02001362377209219,
+        "ground_shift_MHz": [
+          -2.8217539211474594e-06,
+          -2.814824726477324e-06
+        ]
+      },
+      {
+        "n": 14,
+        "j": 1.5,
+        "frequency_MHz": 984514421.0929904,
+        "reduced_dipole_ea0": 0.03612273239583807,
+        "ground_shift_MHz": [
+          -9.174749473203588e-06,
+          -9.186149160768033e-06
+        ]
+      },
+      {
+        "n": 15,
+        "j": 0.5,
+        "frequency_MHz": 988431747.9250361,
+        "reduced_dipole_ea0": 0.01733070697362697,
+        "ground_shift_MHz": [
+          -2.1057210947758607e-06,
+          -2.1005709670458326e-06
+        ]
+      },
+      {
+        "n": 15,
+        "j": 1.5,
+        "frequency_MHz": 988477797.0208544,
+        "reduced_dipole_ea0": 0.03136486403220819,
+        "ground_shift_MHz": [
+          -6.883841021969802e-06,
+          -6.892359841234507e-06
+        ]
+      },
+      {
+        "n": 16,
+        "j": 0.5,
+        "frequency_MHz": 991547800.2044883,
+        "reduced_dipole_ea0": 0.015213018103907294,
+        "ground_shift_MHz": [
+          -1.6164490527625572e-06,
+          -1.6125079701634646e-06
+        ]
+      },
+      {
+        "n": 16,
+        "j": 1.5,
+        "frequency_MHz": 991584265.2811277,
+        "reduced_dipole_ea0": 0.027591344319190993,
+        "ground_shift_MHz": [
+          -5.307137458314422e-06,
+          -5.3136844542735995e-06
+        ]
+      },
+      {
+        "n": 17,
+        "j": 0.5,
+        "frequency_MHz": 994034852.7953578,
+        "reduced_dipole_ea0": 0.013504124094106553,
+        "ground_shift_MHz": [
+          -1.2698795390356272e-06,
+          -1.266791159080545e-06
+        ]
+      },
+      {
+        "n": 17,
+        "j": 1.5,
+        "frequency_MHz": 994064219.0867186,
+        "reduced_dipole_ea0": 0.024534350772381933,
+        "ground_shift_MHz": [
+          -4.183771390776158e-06,
+          -4.188919664158441e-06
+        ]
+      },
+      {
+        "n": 18,
+        "j": 0.5,
+        "frequency_MHz": 996051505.2731758,
+        "reduced_dipole_ea0": 0.012099737456240503,
+        "ground_shift_MHz": [
+          -1.017019849908989e-06,
+          -1.0145514269789627e-06
+        ]
+      },
+      {
+        "n": 18,
+        "j": 1.5,
+        "frequency_MHz": 996075501.9561201,
+        "reduced_dipole_ea0": 0.02201398149100838,
+        "ground_shift_MHz": [
+          -3.3602245094484865e-06,
+          -3.3643510061489582e-06
+        ]
+      },
+      {
+        "n": 19,
+        "j": 0.5,
+        "frequency_MHz": 997709337.221413,
+        "reduced_dipole_ea0": 0.010927804816706048,
+        "ground_shift_MHz": [
+          -8.279052078485254e-07,
+          -8.258991185697133e-07
+        ]
+      },
+      {
+        "n": 19,
+        "j": 1.5,
+        "frequency_MHz": 997729197.46203,
+        "reduced_dipole_ea0": 0.019905130717507984,
+        "ground_shift_MHz": [
+          -2.741838581238863e-06,
+          -2.745200076604531e-06
+        ]
+      },
+      {
+        "n": 20,
+        "j": 0.5,
+        "frequency_MHz": 999088699.2256471,
+        "reduced_dipole_ea0": 0.009937031299498958,
+        "ground_shift_MHz": [
+          -6.834577842723872e-07,
+          -6.818039851055511e-07
+        ]
+      },
+      {
+        "n": 20,
+        "j": 1.5,
+        "frequency_MHz": 999105321.5753031,
+        "reduced_dipole_ea0": 0.01811823553832238,
+        "ground_shift_MHz": [
+          -2.2679320140723377e-06,
+          -2.270708658659472e-06
+        ]
+      },
+      {
+        "n": 21,
+        "j": 0.5,
+        "frequency_MHz": 1000248644.8699441,
+        "reduced_dipole_ea0": 0.00908996011098112,
+        "ground_shift_MHz": [
+          -5.711115557194496e-07,
+          -5.697312054457107e-07
+        ]
+      },
+      {
+        "n": 21,
+        "j": 1.5,
+        "frequency_MHz": 1000262696.5673832,
+        "reduced_dipole_ea0": 0.01658757687498264,
+        "ground_shift_MHz": [
+          -1.8983006706356205e-06,
+          -1.9006220759272717e-06
+        ]
+      },
+      {
+        "n": 22,
+        "j": 0.5,
+        "frequency_MHz": 1001233363.1277248,
+        "reduced_dipole_ea0": 0.008358635454491269,
+        "ground_shift_MHz": [
+          -4.823452045905396e-07,
+          -4.811805423238534e-07
+        ]
+      },
+      {
+        "n": 22,
+        "j": 1.5,
+        "frequency_MHz": 1001245348.0285728,
+        "reduced_dipole_ea0": 0.015263897870390163,
+        "ground_shift_MHz": [
+          -1.6055434553059647e-06,
+          -1.6075049192628257e-06
+        ]
+      },
+      {
+        "n": 23,
+        "j": 0.5,
+        "frequency_MHz": 1002076452.8649826,
+        "reduced_dipole_ea0": 0.00772179318222255,
+        "ground_shift_MHz": [
+          -4.1123265208220205e-07,
+          -4.1024053035644254e-07
+        ]
+      },
+      {
+        "n": 23,
+        "j": 1.5,
+        "frequency_MHz": 1002086757.1913681,
+        "reduced_dipole_ea0": 0.0141095934087281,
+        "ground_shift_MHz": [
+          -1.3705212131665244e-06,
+          -1.372194144593479e-06
+        ]
+      },
+      {
+        "n": 24,
+        "j": 0.5,
+        "frequency_MHz": 1002803828.9329076,
+        "reduced_dipole_ea0": 0.007162988051376846,
+        "ground_shift_MHz": [
+          -3.535607181888949e-07,
+          -3.5270835045226343e-07
+        ]
+      },
+      {
+        "n": 24,
+        "j": 1.5,
+        "frequency_MHz": 1002812752.7485201,
+        "reduced_dipole_ea0": 0.013095485954473688,
+        "ground_shift_MHz": [
+          -1.1795750708448617e-06,
+          -1.1810138777380633e-06
+        ]
+      },
+      {
+        "n": 25,
+        "j": 0.5,
+        "frequency_MHz": 1003435738.5988854,
+        "reduced_dipole_ea0": 0.006669313618254156,
+        "ground_shift_MHz": [
+          -3.0627513369937545e-07,
+          -3.0553722640351217e-07
+        ]
+      },
+      {
+        "n": 25,
+        "j": 1.5,
+        "frequency_MHz": 1003443517.8810072,
+        "reduced_dipole_ea0": 0.01219861091434855,
+        "ground_shift_MHz": [
+          -1.0227702799354666e-06,
+          -1.0240170349843288e-06
+        ]
+      },
+      {
+        "n": 26,
+        "j": 0.5,
+        "frequency_MHz": 1003988186.5313444,
+        "reduced_dipole_ea0": 0.0062305075742755305,
+        "ground_shift_MHz": [
+          -2.6712310332939434e-07,
+          -2.664798781313441e-07
+        ]
+      },
+      {
+        "n": 26,
+        "j": 1.5,
+        "frequency_MHz": 1003995008.918024,
+        "reduced_dipole_ea0": 0.011400662037197312,
+        "ground_shift_MHz": [
+          -8.927575882784305e-07,
+          -8.938452585588591e-07
+        ]
+      },
+      {
+        "n": 27,
+        "j": 0.5,
+        "frequency_MHz": 1004473958.6208143,
+        "reduced_dipole_ea0": 0.005838314067234521,
+        "ground_shift_MHz": [
+          -2.3441704936083878e-07,
+          -2.3385285178780857e-07
+        ]
+      },
+      {
+        "n": 27,
+        "j": 1.5,
+        "frequency_MHz": 1004479974.8225534,
+        "reduced_dipole_ea0": 0.0106868789573744,
+        "ground_shift_MHz": [
+          -7.840173588874357e-07,
+          -7.849720855348156e-07
+        ]
+      },
+      {
+        "n": 28,
+        "j": 0.5,
+        "frequency_MHz": 1004903368.7128363,
+        "reduced_dipole_ea0": 0.005486021058301207,
+        "ground_shift_MHz": [
+          -2.0687504186114517e-07,
+          -2.0637734495750997e-07
+        ]
+      },
+      {
+        "n": 28,
+        "j": 1.5,
+        "frequency_MHz": 1004908700.9010087,
+        "reduced_dipole_ea0": 0.010045237232612886,
+        "ground_shift_MHz": [
+          -6.923470617156507e-07,
+          -6.931897973373806e-07
+        ]
+      },
+      {
+        "n": 29,
+        "j": 0.5,
+        "frequency_MHz": 1005284810.7641333,
+        "reduced_dipole_ea0": 0.005168119338964025,
+        "ground_shift_MHz": [
+          -1.8351091679232322e-07,
+          -1.8306959607251844e-07
+        ]
+      },
+      {
+        "n": 29,
+        "j": 1.5,
+        "frequency_MHz": 1005289558.8179224,
+        "reduced_dipole_ea0": 0.00946584938598999,
+        "ground_shift_MHz": [
+          -6.145071175547774e-07,
+          -6.152548209752076e-07
+        ]
+      },
+      {
+        "n": 30,
+        "j": 0.5,
+        "frequency_MHz": 1005625172.2845391,
+        "reduced_dipole_ea0": 0.004880047559121132,
+        "ground_shift_MHz": [
+          -1.6355727054546602e-07,
+          -1.6316406865121248e-07
+        ]
+      },
+      {
+        "n": 30,
+        "j": 1.5,
+        "frequency_MHz": 1005629418.499078,
+        "reduced_dipole_ea0": 0.00894051575536338,
+        "ground_shift_MHz": [
+          -5.479719345710393e-07,
+          -5.486384551110546e-07
+        ]
+      }
+    ],
+    "ARC_version": "3.10.2",
+    "model_revision": "IRground-v2",
+    "IR_ground_shift_laser_frequency_MHz": 295998749.4,
+    "fine_6P3_2_to_68D5_2_MHz": 296000466.3706671,
+    "target_rydberg_zeeman_MHz": 41.99570212191959,
+    "bare_target_IR_frequency_MHz": 295998749.38856137
+  }
+}

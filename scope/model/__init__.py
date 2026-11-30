@@ -30,6 +30,9 @@ class RawFrame:
     data: np.ndarray
     sample_rate: float
     timestamp: float = field(default_factory=time.monotonic)
+    # None: ordinary acquisition; []: monitor-only frame. Entries are
+    # (channel, start_ms, end_ms) authorized illuminated feedback intervals.
+    feedback_windows: Optional[list[tuple[int, float, float]]] = None
     
     @property
     def n_channels(self) -> int:

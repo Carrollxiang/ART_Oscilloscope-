@@ -63,6 +63,16 @@ def sender():
 
 # ── Ad9910Mapping ─────────────────────────────────────────────
 
+@pytest.mark.parametrize("method,call", [
+    ("set_frequency", "set_frequency"),
+    ("set_amplitude", "set_amplitude"),
+    ("adjust_amplitude", "adjust_delta"),
+])
+async def test_explicit_remote_rejection_is_not_success(sender, method, call):
+    service = sender._mock_conn.root.get_ad9910_service.return_value
+    getattr(service, method).return_value = False
+    assert await getattr(sender, call)(0.1) is False
+
 class TestMapping:
     def test_mapping_defaults(self):
         m = Ad9910Mapping()

@@ -43,6 +43,9 @@ Current required topics:
 - `feedback.status`
 - `runtime.metrics`
 
+Intent-control simulation also registers `power.command` (PowerCommand with acknowledgement)
+and `power.status` (optical target/settling state). See the EventBus and feedback specs.
+
 `frame.fitted` 载荷 `FittedSnapshot` 含 `invalid_reasons`（tag → 原因）；比值测量分母接近 0 或源无效时不产出值而登记原因，`FeedbackManager` 据此让对应 worker 自动暂停。
 
 Planned status topics:
@@ -65,25 +68,23 @@ Planned status topics:
 
 ## Testing Rules
 
-Use the project conda environment, not the global Python installation:
+Use the project's uv environment, not the global Python installation:
 
 ```powershell
-& .\.venv\python.exe -m pytest -q
+& .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Current test baseline and evidence: [`doc/current/NOW.md`](doc/current/NOW.md).
+Current local test evidence: [`doc/README.md`](doc/README.md). The original committed baseline remains in [`doc/current/NOW.md`](doc/current/NOW.md).
 
 If the local conda cache/temp directories deny access, use the dedicated temporary-directory command in [`doc/guides/ENVIRONMENT.md`](doc/guides/ENVIRONMENT.md).
 
 ## Documentation Rules
 
-- Documentation navigation: [`doc/README.md`](doc/README.md).
-- Current committed project state and test evidence: [`doc/current/NOW.md`](doc/current/NOW.md), the single current-state authority.
+- User direction (2026-11-17): consolidate ALL local changes, operations, explanations, validation and remaining work since the initial GitHub checkout in [`doc/README.md`](doc/README.md). Update that file for subsequent work; do not create separate local operating/change guides.
+- User direction (2026-11-25): write all records for human readers. Lead with the outcome, practical steps, and relevant limitations; use clear language and meaningful headings, avoid repetition and chronological tool-call logs, and keep detailed evidence easy to find without crowding the main explanation. Preserve necessary history and technical detail.
+- Documentation navigation and current local working-tree authority: [`doc/README.md`](doc/README.md). Original committed baseline and historical evidence remain in [`doc/current/NOW.md`](doc/current/NOW.md).
 - Metadata, classification, lifecycle and authority: [`doc/governance/DOCUMENT_METADATA.md`](doc/governance/DOCUMENT_METADATA.md).
-- If architecture changes, update `doc/project/ARCHITECTURE.md`.
-- If topics change, update `doc/specs/EVENTBUS_SPEC.md` and the topic list above.
-- If feedback behavior changes, update `doc/specs/FEEDBACK_SPEC.md`.
-- If project status changes, update `doc/current/NOW.md`; maintain outstanding work only in `doc/status/ACTIVE_TODO.md`. Update `doc/status/ROADMAP.md` when development direction changes.
+- Record local architecture, topic, feedback and status changes in `doc/README.md`, including affected files and validation boundaries. Keep the topic list above accurate. Existing specifications and backlog files remain reference material; local changes and current remaining work are maintained together in the central file per the user's instruction.
 - New documents must have governance front matter and an index entry. Root documentation is limited to README.md, AGENTS.md and optional CONTEXT.md; dependency manifests remain runtime assets.
 - Keep archived/superseded/deprecated material out of current authority. Preserve history under `doc/archive/`; dated records belong under `doc/status/`.
 - Do not refresh `last_verified` merely because a file moved; separate offline evidence and hardware observations.

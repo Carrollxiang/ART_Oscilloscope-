@@ -219,6 +219,8 @@ class Ad9910Sender:
 
         def _call():
             service = conn.root.get_ad9910_service()
-            getattr(service, method)(self._device_id, self._profile, value)
+            result = getattr(service, method)(self._device_id, self._profile, value)
+            if result is False:
+                raise RuntimeError(f"AD9910 service rejected {method}")
 
         await loop.run_in_executor(None, _call)

@@ -39,8 +39,9 @@ STATUS_PUBLISH_INTERVAL_S: float = 0.1
 class FeedbackManager:
     """反馈管理器 — 数据分发 + 生命周期管理"""
 
-    def __init__(self, event_bus: Optional[EventBus] = None):
+    def __init__(self, event_bus: Optional[EventBus] = None, *, worker_factory=FeedbackWorker):
         self._event_bus = event_bus
+        self._worker_factory = worker_factory
         self._workers: dict[str, FeedbackWorker] = {}
         self._queue = None
         self._lock = asyncio.Lock()
@@ -84,7 +85,7 @@ class FeedbackManager:
         if config.worker_id in self._workers:
             raise KeyError(f'worker_id "{config.worker_id}" already exists')
 
-        worker = FeedbackWorker(config)
+        worker = self._worker_factory(config)
 
         async with self._lock:
             self._workers[config.worker_id] = worker
@@ -223,6 +224,12 @@ class FeedbackManager:
                 if worker.status == SlotStatus.IDLE:
                     continue
                 key = worker.measurement_key
+                allowed = getattr(snapshot, "feedback_allowed_tags", None)
+                if allowed is not None and key not in allowed:
+                    value = flat.get(key)
+                    if value is not None:
+                        tasks.append(worker.process(value, allow_feedback=False))
+                    continue  # Dark/unauthorized windows cannot pause the controller.
                 reason = invalid_reasons.get(key)
                 if reason:
                     worker.report_invalid(reason)

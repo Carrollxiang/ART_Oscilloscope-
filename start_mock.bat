@@ -1,8 +1,9 @@
 @echo off
 chcp 65001 > nul
 title Digital Oscilloscope [Mock]
+cd /d "%~dp0"
 
-.venv\python.exe main.py --mock
+.venv\Scripts\python.exe main.py --mock
 
 if errorlevel 1 (
     echo.

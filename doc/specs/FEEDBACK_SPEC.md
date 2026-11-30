@@ -4,13 +4,36 @@ status: active
 scope: feedback.contract
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-10-05"
+last_verified: "2026-11-17"
 applies_to: ART Oscilloscope v0.9.3
 source: project-maintained
 source_commit: c283021c01601d59bee7478596f860049da78ba8
 ---
 
 # 反馈系统规范
+
+## 2026-11-17 常开准备与实验窗口反馈
+
+原生仿真采用 WindowPowerManager(PowerFeedbackManager)，接入原 ScopeApp 测量/反馈链路。
+主控每组提交 prepare_rabi(target_rabi_mhz)，ART 查询历史记录后内部构造 PowerIntent（RF、PD 目标、渐变、容差、稳定时长、超时）。
+PD 指光电探测器的目标电压和测量窗口，PID 增益由 ART 自己配置，不随历史查询替换。普通 set 接口保留作手动调试。
+仿真约定 1 V = 1 mW；内部 _mw 字段不代表真机校准。
+
+1. prepare_rabi 先检索兼容的历史 PD 记录，核验通道/测量窗、电压和稳定容差。缺失、无效或光路不匹配时不发起本次 DDS 写入。
+2. 查询成功后打开 CW、切换 PD 目标；渐变结束且持续落入容差才进入 stable。有准备记录、采样年龄 ≤0.3 s 且仍在容差内，ready 才为 true；接收确认与稳态确认分开。
+3. window_mode(generation) 在控制锁内重新检查本组 generation、stable 和新鲜度；关闭 CW，进入 window_feedback，PID 保持运行，ready 退出准备许可状态。
+4. cycle 产生实验帧。只有完整落入授权亮光阶段的测量窗进入 PID，同一 sequence 只处理一次；确认等待该帧 DDS 写入完成。
+5. 窗口外与触发之间保持上次 DDS 设置，不推进 PID 历史。未授权窗口的无效比值可显示测量无效，但不自动暂停控制器。
+6. 下一组才重新 CW 稳光；完成/取消关闭门控、暂停反馈、保持幅度，退出应用置零。取消携带 generation，不能覆盖新目标。
+
+ready 的物理含义仅为“PD 已稳定到历史目标”，不认证本次原子 Rabi；本地示例记录的 rabi_verified=false。
+PD 后的光路漂移或失谐变化仍须通过随后原子扫描验证。PID 不由检索 agent 逐帧计算。
+
+授权窗口测量无效或 DDS 失败进入 fault；等待下一触发不算断流。CW 仍有断流、稳定超时和无效值保护。
+死区只跳过当前更新，后续有效窗口偏离后恢复反馈。意图模式关闭旧大误差比例跳过和短期趋势自动暂停；普通反馈保持默认规则。
+FeedbackPanel 显示 stop_reason、frames_skipped。Ad9910Sender 把显式 False 视为失败，兼容旧接口 None 返回。
+本模式不是整组冻结 PID，也不是每点重新稳光。旧 freeze 接口仅保留回归用途。
+详见 [仿真指南](../guides/POWER_SIMULATION.md)。
 
 本规范描述 Worker 架构、v0.9.2 比值反馈及 v0.9.3 的 DAC 读取行为。核对依据是 [FeedbackManager](../../scope/io/feedback_manager.py)、[FeedbackWorker](../../scope/io/feedback_worker.py)、[PidController](../../scope/runtime/pid_controller.py) 与 sender 实现；代码/测试状态见 [NOW](../current/NOW.md)。
 

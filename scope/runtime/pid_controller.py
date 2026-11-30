@@ -81,6 +81,14 @@ class PidController:
 
     # ── 状态管理 ───────────────────────────────────────────────
 
+    def set_setpoint(self, value: float, *, reset: bool = True):
+        """Change the requested value; a new intent discards old integral history."""
+        if not math.isfinite(value):
+            raise ValueError("setpoint must be finite")
+        self._config.preset_value = float(value)
+        if reset:
+            self.reset()
+
     def reset(self):
         """重置状态（用于重新启动）"""
         self._errors.clear()

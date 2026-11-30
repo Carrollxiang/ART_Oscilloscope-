@@ -167,6 +167,15 @@ class FeedbackWorker:
         self._pid = PidController(pid_config)
         logger.info(f'Worker "{self.worker_id}" PID 参数已更新')
 
+    def set_setpoint(self, value: float, *, reset: bool = True):
+        """Used by serialized intent control; does not change legacy protection settings."""
+        self._pid.set_setpoint(value, reset=reset)
+        if reset:
+            self._trend_errors.clear()
+            self._next_retry_ts = 0.0
+        if self._last_value is not None:
+            self._last_error = value - self._last_value
+
     # ── 生命周期 ───────────────────────────────────────────────
 
     async def start(self):
@@ -231,7 +240,7 @@ class FeedbackWorker:
 
     # ── 核心处理 ───────────────────────────────────────────────
 
-    async def process(self, value: float):
+    async def process(self, value: float, *, allow_feedback=True):
         """
         处理单个测量值。
 
@@ -242,7 +251,7 @@ class FeedbackWorker:
         self._last_value = value
         self._last_error = self._config.pid_config.preset_value - value
 
-        if self._status != SlotStatus.RUNNING:
+        if not allow_feedback or self._status != SlotStatus.RUNNING:
             return
         if self._processing:
             # 上一帧仍在发送中 (网络慢/不可达), 跳过本帧避免并发堆积

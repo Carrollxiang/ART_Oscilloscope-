@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -31,7 +32,7 @@ from scope.config.settings import ConfigManager
 
 logger = logging.getLogger(__name__)
 
-UI_PATH = "scope/ui/main_window.ui"
+UI_PATH = str(Path(__file__).with_suffix(".ui"))
 
 class MainWindow(QMainWindow):
     """

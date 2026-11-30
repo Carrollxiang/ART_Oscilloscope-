@@ -10,6 +10,9 @@ dependencies = [
 [tool.setuptools.packages.find]
 include = ["scope*", "artdaq*"]
 
+[tool.setuptools.package-data]
+"scope.simulation" = ["static/*.html", "static/*.css", "static/*.js", "data/*.json"]
+
 [project.optional-dependencies]
 ui = [
     "PyQt6>=6.5",

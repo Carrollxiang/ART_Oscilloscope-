@@ -335,6 +335,49 @@ class WorkerCard(QFrame):
 # FeedbackDialog — 配置表单
 # ═══════════════════════════════════════════════════════════════
 
+_FEEDBACK_FIELD_HELP = {
+    "_meas_key": "选择用于反馈的测量项；目标值和死区使用该测量项的单位。",
+    "_chain_combo": "选择反馈输出的设备类型；无表示只计算、不发送。",
+    "_preset": "希望测量项达到的目标值；误差 = 目标值 − 测量值。",
+    "_kp": "比例系数：当前误差乘以 Kp，决定即时调整量。正负号影响调整方向。",
+    "_ki": "积分系数：窗口内误差之和乘以 Ki，用于消除持续误差；0 表示关闭积分。",
+    "_kd": "微分系数：相邻两次反馈误差之差乘以 Kd；0 表示关闭微分。",
+    "_output_limit": "单次 PID 总输出的绝对值上限；限制每次发给目标设备的调整量。",
+    "_i_limit": "积分项输出的绝对值上限，用于限制积分积累造成的过大调整。",
+    "_window_size": "保留的最近误差个数，积分项使用这些误差之和；不是示波器时间窗。",
+    "_deadband": "误差绝对值小于死区时跳过本次调整；之后偏离死区仍会继续反馈。",
+    "_max_error_ratio": "单帧 |误差| / |目标值| 超过此比例时跳过该帧；0 关闭保护，目标值接近 0 时不检查。",
+    "_trend_window": "每 N 次成功发送后比较首尾误差的绝对值；变大则暂停反馈。0 关闭检查。",
+    "_ad9910_ip": "运行 AD9910 RPyC 服务的电脑 IP；127.0.0.1 表示本机。",
+    "_ad9910_port": "AD9910 RPyC 服务端口，需与服务端配置一致。",
+    "_ad9910_dev_id": "目标 DDS 设备的十六进制 ID，例如 0x443。",
+    "_ad9910_profile": "要调整的 DDS Profile 编号，范围 0–7。",
+    "_rtmq_ip": "运行 RTMQ 服务的电脑 IP；127.0.0.1 表示本机。",
+    "_rtmq_port": "RTMQ 服务端口，需与服务端配置一致。",
+    "_rtmq_card": "RTMQ 目标板卡编号。",
+    "_rtmq_channel": "RTMQ 目标边带通道编号。",
+    "_dac_ip": "运行 DAC 服务的电脑 IP；127.0.0.1 表示本机。",
+    "_dac_port": "DAC 服务端口，需与服务端配置一致。",
+    "_dac_scale": "PID 调整量乘以 Scale 后叠加到 DAC B 通道电压；符号决定方向，电压限幅 0–5 V。",
+}
+
+
+def _set_feedback_field_help(dialog):
+    """Share the same hover explanations between add and edit dialogs."""
+    for name, explanation in _FEEDBACK_FIELD_HELP.items():
+        widget = getattr(dialog, name, None)
+        if widget is None:
+            continue
+        widget.setToolTip(explanation)
+        if hasattr(widget, "lineEdit") and widget.lineEdit() is not None:
+            widget.lineEdit().setToolTip(explanation)
+        for form in dialog.findChildren(QFormLayout):
+            label = form.labelForField(widget)
+            if label is not None:
+                label.setToolTip(explanation)
+                break
+
+
 class FeedbackDialog(QDialog):
     """添加反馈 Worker 的配置对话框"""
 
@@ -428,6 +471,7 @@ class FeedbackDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+        _set_feedback_field_help(self)
         self._on_chain_changed()
 
     def _make_target_group(self):
@@ -623,6 +667,7 @@ class PidEditDialog(QDialog):
         buttons.accepted.connect(self._on_accept); buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+        _set_feedback_field_help(self)
         self._prefill_target(target)
         self._on_chain_changed()
 
@@ -926,6 +971,8 @@ class FeedbackPanel(QWidget):
                 "chain_type": ws.chain_type,
                 "target_info": ws.target_info,
                 "sender_error": ws.sender_error,
+                "stop_reason": ws.stop_reason,
+                "frames_skipped": ws.frames_skipped,
             }
 
             if wid in self._card_widgets:

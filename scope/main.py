@@ -52,8 +52,9 @@ class ScopeApp:
       - 每帧触发 _on_frame，同步测量规格并发布数据
     """
 
-    def __init__(self, mock: bool = False):
+    def __init__(self, mock: bool = False, simulation_dds_port=None):
         self._mock = mock
+        self._simulation_dds_port = simulation_dds_port
         self.main_win: MainWindow = None
         self._running = False
         self._device_type = "unknown"
@@ -105,6 +106,18 @@ class ScopeApp:
         # FeedbackManager — 内部持有 EventBus 订阅和分发协程
         # (Worker 通过 add_worker 添加)
         self.feedback_mgr = FeedbackManager(event_bus=self._event_bus)
+        if simulation_dds_port is not None:
+            from scope.io.window_power import WindowPowerManager
+            from scope.io.window_runtime import VendorSender
+            from scope.io.feedback_worker import Ad9910Target
+            from scope.io.rpyc_pool import PoolConfig
+            self._event_bus.register_topic("power.command", maxsize=16, on_drop=DropStrategy.DROP_NEWEST)
+            self._event_bus.register_topic("power.status", maxsize=2)
+            target = Ad9910Target("127.0.0.1", simulation_dds_port, 0x443, 0)
+            sender = VendorSender(target.ip, target.port, target.device_id, target.profile,
+                pool_config=PoolConfig(connect_timeout=.5, acquire_timeout=1,
+                                       rpyc_config={"sync_request_timeout":1}))
+            self.feedback_mgr = WindowPowerManager(self._event_bus, target, sender, measurement_key="m18")
         self._feedback_command_worker = FeedbackCommandWorker(
             self._event_bus,
             self.feedback_mgr,
@@ -131,6 +144,10 @@ class ScopeApp:
 
         # 创建设备
         self.device = self._create_device()
+        if simulation_dds_port is not None:
+            from scope.io.window_runtime import WindowRuntime
+            self._power_runtime = WindowRuntime(self._event_bus, self.feedback_mgr, self.device,
+                                                processor=self._processor)
 
     def _create_device(self):
         """
@@ -138,6 +155,12 @@ class ScopeApp:
           - mock=True  → SimulatorDevice (事件驱动模式)
           - mock=False → 先尝试 ArtDevice; 失败后回退到 SimulatorDevice
         """
+        if self._simulation_dds_port is not None:
+            from scope.simulation.window_device import WindowDevice
+            self._device_type = "simulator"
+            dev = WindowDevice(self._simulation_dds_port)
+            dev.configure(self._config)
+            return dev
         if self._mock:
             logger.info("Mock 模式: 使用 SimulatorDevice (事件驱动)")
             self._device_type = "simulator"
@@ -211,7 +234,30 @@ class ScopeApp:
         self._processor.start()
 
         # 4.5 自动加载上次保存的反馈 Worker 配置
-        self._auto_load_feedback_workers()
+        if self._simulation_dds_port is None:
+            self._auto_load_feedback_workers()
+        else:
+            from scope.ui.panels.power_stage_panel import PowerStagePanel
+            from pathlib import Path
+            path = Path(ConfigManager.default_filepath())
+            cfg = ConfigManager.load_json(path) if path.exists() else ConfigManager.load_project_default_config()
+            specs = cfg.get("measurements", [])
+            if not any(s.get("tag") == "m18" for s in specs):
+                specs.append(dict(tag="m18", name="Rabi 光强", channel=4, feature="Mean", start_ms=96, end_ms=103))
+            self.main_win.measure_panel.set_config(specs)
+            self.main_win.setWindowTitle("Digital Oscilloscope — ART 窗口反馈仿真")
+            # Keep physical targets/driver tests out of this isolated simulation.
+            self.main_win.actionLoadConfig.setEnabled(False)
+            self.main_win.device_panel.setEnabled(False)
+            self.main_win.power_panel = PowerStagePanel(self._event_bus)
+            self.main_win.tabWidget.addTab(self.main_win.power_panel, "实验反馈")
+            self._ui_bridge.signal_power_status.connect(self.main_win.power_panel.on_status)
+            self.main_win.tabWidget.setCurrentWidget(self.main_win.tabMeasurements)
+            # In triggered mode there may be no frames between experiments.
+            from PyQt6.QtCore import QTimer
+            self._bridge_timer = QTimer(self.main_win)
+            self._bridge_timer.timeout.connect(self._ui_bridge.poll)
+            self._bridge_timer.start(50)
 
         # 4.6 启动后 rpyc 连接探测（延迟确保 worker 已加载）
         from PyQt6.QtCore import QTimer
@@ -237,6 +283,12 @@ class ScopeApp:
     def stop(self):
         """停止所有子系统"""
         self._running = False
+        if hasattr(self, "_power_runtime"):
+            try:
+                asyncio.run_coroutine_threadsafe(self.feedback_mgr.hold(off=True), self._async_loop).result(3)
+            except Exception:
+                logger.exception("仿真退出置零失败")
+            self._power_runtime.close()
 
         # 停止 MeasurementProcessor
         if hasattr(self, '_processor'):
@@ -432,6 +484,16 @@ class ScopeApp:
         """
         收到 ART 配置变更 → 重建设备。
         """
+        if self._simulation_dds_port is not None:
+            reply = params.get("response")
+            try:
+                if "simulation_mode" not in params:
+                    raise ValueError("仿真采集参数固定；不连接 ART 驱动")
+                self.device.set_mode(params["simulation_mode"])
+                if reply and not reply.done(): reply.set_result(True)
+            except Exception as exc:
+                if reply and not reply.done(): reply.set_exception(exc)
+            return
         self._art_params = params
         old_device = self.device
         old_config = self._config
@@ -531,7 +593,10 @@ class ScopeApp:
     def _async_worker(self):
         """在独立线程中运行 asyncio loop"""
         asyncio.set_event_loop(self._async_loop)
-        self._async_loop.create_task(self.feedback_mgr.start())
+        if hasattr(self, "_power_runtime"):
+            self._async_loop.create_task(self._power_runtime.run())
+        else:
+            self._async_loop.create_task(self.feedback_mgr.start())
         self._async_loop.create_task(self._config_worker.run())
         self._async_loop.create_task(self._measurement_config_worker.run())
         self._async_loop.create_task(self._feedback_command_worker.run())
