@@ -21,15 +21,33 @@ source_commit: 46d33708d5c8267488481cdc1233925c18a3a5e3
 
 本机已打开 ART 仿真和虚拟时序，它们连着 DDS 原版网页的模拟服务。单独启动时，[start_art_simulation.cmd](../start_art_simulation.cmd) 使用内置模拟 DDS。要连上运行于 18867 / 18868 的原版模拟服务，请在 ART 仓库运行 `& .\.venv\Scripts\python.exe -m scope.simulation.art_only --web-dds`。网页选设备 0443、Profile 0 可查看反馈幅度。
 
+## ART 和总程序各做什么
+
+**总程序发目标，ART 回报 PD 是否稳定，总时序据此开始采集。** ART 从已有波形读取指定 PD 窗口，通过 RPyC 调节 DDS。它只对总程序报告本组 READY、PD 读数或故障。空循环、switch、实验脉冲和正式采集都由总时序控制。
+
+仿真按同样的分工运行。虚拟时序触发模拟实验，示波器收到模拟 PD 波形后自动反馈。稳光进度和实验结果在虚拟时序中查看；ART 使用原来的波形、Measurements 和 Feedback。真机的 PD 窗口和主程序接口仍待联调。
+
+2026-12-01 联动验证覆盖按历史 Rabi 查表和直接发 PD 目标两条流程，共 5 组、15 个正式采集点。虚拟时序在 READY 前拦截采集，ART 接口拒绝触发命令；缺少有效波形时，ART 回报稳光超时。全量回归 345 项通过。
+
+## 从 GitHub 下载
+
+[art-window-feedback 分支](https://github.com/Carrollxiang/ART_Oscilloscope-/tree/art-window-feedback)是这版 ART 的公开入口。可打开分支页，点击 **Code → Download ZIP**，也可以用 Git 下载，方便后续更新。
+
+```powershell
+git clone --branch art-window-feedback --single-branch https://github.com/Carrollxiang/ART_Oscilloscope-.git
+```
+
+只使用 ART 示波器的读者可以按仓库首页配置 Python 环境。运行 ART、DDS 和总时序联动仿真还需要相邻的 DDSControl 环境。当前安装脚本使用的 DDSControl 打包配置来自本机版本，拿到 ART 分支后仍需单独准备这个依赖。
+
 ## 用不同功率扫描 Rabi
 
 先打开 ART 仿真，再双击 [start_virtual_sequence.cmd](../start_virtual_sequence.cmd)。保留默认的 **0.432、0.768、1.200 V** 和 **80 MHz**，点击“开始 Rabi 扫描”。每档功率各扫 25 个点，脉冲时长为 0～0.8 μs。三条曲线的横轴是脉冲时长，纵轴是模拟原子存活率。表格保留每档的空循环次数、达标时的 PD 读数和已完成的扫描点数。
 
-**每换一档功率，先跑空循环。** 主控发给 ART 一个 PD 目标，然后重复触发实验循环中用于稳光的亮光阶段。空循环不执行扫描用的 Rabi 脉冲，也不生成原子数据。ART 每次只在 `m18`（CH5、96–103 ms、平均电压）读取一次 PD，按需更新 DDS 幅度。两次触发之间关模拟光门，保留幅度。
+**每换一档功率，先跑空循环。** 主控发给 ART 一个 PD 目标，然后重复触发实验循环中用于稳光的亮光阶段。空循环不执行扫描用的 Rabi 脉冲，也不生成原子数据。ART 每次只在 `m18`（CH5、96–103 ms、平均电压）读取一次 PD，按需更新 DDS 幅度。两次有效窗口之间，ART 保持 DDS 幅度。
 
-**至少三次连续有效空循环落在容差内，ART 才允许该组开始扫描。** 默认示例容差为 ±0.010 V，最短达标时长为 0.2 s，最后一帧须在 0.3 s 内，准备总时限为 10 s。偏出容差会把连续达标计数清零。扫描点仍在同一个亮光窗反馈，窗外维持 DDS 幅度。完成或停止时关光门、暂停更新并保留幅度设定。
+**至少三次连续有效 PD 窗口落在容差内，ART 才返回 READY。** 默认示例容差为 ±0.010 V，最短达标时长为 0.2 s，最后一帧须在 0.3 s 内，准备总时限为 10 s。偏出容差会把连续达标计数清零。扫描点仍在同一个亮光窗反馈，窗外维持 DDS 幅度。完成或停止时，虚拟总时序停止触发，并请求 ART 暂停更新、保留幅度。
 
-这个示例直接给 PD 目标，用固定 DDS 频率比较不同光功率。按目标 Rabi 查历史 PD 的入口也使用空循环准备。两种入口都在准备、切换到扫描以及每次触发前核对测量配置。准备超时、失去采样或发送失败时，ART 停止反馈，并报告模拟光门是否确认关闭。示例中的 1 V 对应 1 mW 是仿真假设；原子存活率来自本地模型。
+这个示例直接给 PD 目标，用固定 DDS 频率比较不同光功率。按目标 Rabi 查历史 PD 的入口也使用空循环准备。ART 在接受目标和处理有效波形时核对测量配置，稳光超时或 DDS 写入失败时报告故障。虚拟时序自行检查采集是否返回。示例中的 1 V 对应 1 mW 是仿真假设；原子存活率来自本地模型。
 
 ### 2026-11-29 桌面验证
 
@@ -41,7 +59,7 @@ source_commit: 46d33708d5c8267488481cdc1233925c18a3a5e3
 | 0.768 V | 0.761 V | 29 | 25 |
 | 1.200 V | 1.197 V | 22 | 25 |
 
-三组共 75 点。空循环次数取决于起始幅度和测量结果，第一轮从零幅度起步时，第一组跑了 48 次。结束时 ART 确认模拟光门关闭，幅度保持。ART 的“扫描窗反馈”显示当前启动以来的累计次数，每组单次运行的数字看时序表格。
+三组共 75 点。空循环次数取决于起始幅度和测量结果，第一轮从零幅度起步时，第一组跑了 48 次。本次记录来自拆分控制接口前的版本。每组数据见上表。
 
 ART 全量测试 347 项通过。覆盖空循环与 0 μs 扫描点分别计数、失稳后重计、过期样本拒绝放行、窗口错误和断采样故障。
 
@@ -73,7 +91,7 @@ ART 全量测试 347 项通过。覆盖空循环与 0 μs 扫描点分别计数�
 
 | 窗口 | 用途 |
 | --- | --- |
-| ART 示波器 | 保留原来的波形、多个测量窗口、Feedback 和 MiniChart；“实验反馈”页显示稳光状态和操作。 |
+| ART 示波器 | 显示波形、测量窗口、Feedback 和 MiniChart。 |
 | DDS 模拟控制 | 使用 DDSControl 的模拟设备，可查看和编辑 Profile；ART 管理输出时不能同时手动应用。 |
 | 总时序 | 发送目标 Rabi，等待 ART 稳定后扫描脉冲时长，显示结果并导出 CSV。 |
 
@@ -101,7 +119,7 @@ READY 只表示 PD 达到历史设定，**不代表这次的实际 Rabi 已经�
 
 | 部分 | 原版本已有 | 本次本地改动 |
 | --- | --- | --- |
-| ART | 测量窗口、离散 PID、反馈界面 | 增加实验反馈页、窗口授权、组前稳定和悬停说明。 |
+| ART | 测量窗口、离散 PID、反馈界面 | 增加窗口授权、PD 稳定回报和参数悬停说明。 |
 | DDS | 设备控制逻辑和 RPyC 服务 | 复用原代码，增加无需 LabVIEW 的独立模拟控制面板。 |
 | 主控 | 无本次 Rabi 扫描仿真 | 增加独立总时序窗口和“发送目标 → 等待稳定 → 扫描”流程。 |
 | 历史记录 | 参考项目已有目标 Rabi 对应的记录 | 增加本机单路记录查找，以及对参考项目双路记录的只读查询。 |
@@ -123,7 +141,7 @@ READY 只表示 PD 达到历史设定，**不代表这次的实际 Rabi 已经�
 1. 为参考项目的两路 PD 绑定 ART 通道和测量时间窗，校准电压与实际光功率的关系。
 2. 安装和配置 ART 采集驱动，确认 USB3136A-D0 的设备名、接线和采集。
 3. 核对另一台电脑上的 DDSdef 接口、频率与幅度单位，再接入真实设备。
-4. 连接实验主控与 TTL，验证稳光、扫描窗口、故障和延迟；扫描后拟合实际 Rabi，再决定是否更新标定记录。
+4. 对接总程序的目标和 READY 接口，验证 PD 窗口、故障和延迟。总时序按实验脚本完成采集，再根据拟合结果决定是否更新标定记录。
 
 ## 详细记录
 
@@ -145,7 +163,7 @@ READY 只表示 PD 达到历史设定，**不代表这次的实际 Rabi 已经�
 | --- | --- | --- |
 | ART 环境 | 启动脚本混用旧 conda 路径和 venv 路径 | uv、Python 3.11 x64，脚本以自身目录定位环境 |
 | DDS 环境 | 独立仓库保留原实验工程的包导入路径，缺少独立打包配置 | 增加 uv 打包、Python 3.11 x86 环境和 DLL 查找适配 |
-| ART 界面 | 已有波形、Measurements、Feedback、MiniChart | 保留原界面，新增精简的“实验反馈”页 |
+| ART 界面 | 已有波形、Measurements、Feedback、MiniChart | 沿用原界面，反馈参数支持悬停说明 |
 | DDS 界面 | 已有 Web/RPyC 服务与设备管理代码 | 复用原服务逻辑，新增 PyQt 的 8 Profile 面板，无 LabVIEW |
 | 总时序 | 没有本轮跨 ART/DDS 的 Rabi 扫描仿真 | 独立窗口发目标 Rabi、等 READY、扫脉冲时长、画曲线、导出 CSV |
 | 反馈调度 | 测量项驱动 PID，已有死区、错误保护、暂停等机制 | 增加组前空循环稳光、窗口授权、组内离散反馈和窗口之间保持 |
@@ -217,23 +235,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\setup_env.ps1
 1. 输入目标 Rabi，例如 `3,4,5` MHz，设置每组点数和脉冲终点。默认每组 25 点、0～0.8 μs。
 2. 点击“开始 Rabi 扫描”。主控只向 ART 发送目标 Rabi，不计算 PD 目标或直接写 DDS 幅度。
 3. ART 查兼容历史记录并确认测量窗。每组先由主控触发空循环，ART 在亮光窗执行 PID。连续达标且数据新鲜后返回 READY。
-4. 主控获得该组许可，扫描脉冲时长。每点指定的亮光窗口采集完成后，ART 做一次离散反馈并确认 DDS 写入完成，再处理后续实验点。
+4. 总时序读到本组 READY 后开始触发扫描点。ART 用同一套 PD 窗口反馈，报告最近处理的帧。
 5. 同组各点之间保持 DDS 设定；换到新的 Rabi 条件时，重新跑空循环。
-6. 完成或停止后关门控、暂停反馈、保留幅度；退出整个仿真会尝试置零。关闭总时序窗口结束仿真，单独关闭 ART/DDS 只隐藏对应窗口。
+6. 完成或停止后，总时序停止触发并请求暂停反馈，DDS 保留幅度。退出整个仿真时 DDS 幅度会尝试置零。关闭总时序窗口结束仿真，单独关闭 ART/DDS 只隐藏对应窗口。
 7. 完成后可导出 CSV；自动结果文件为 ART `.venv/native-results.json`。记录和 CSV 写盘都在后台线程。
 
-### ART“实验反馈”页
+### ART 示波器
 
-默认只显示四行：状态/Rabi、频率与 PD 目标、三个操作按钮、当前 PD 读数、空循环次数和扫描窗反馈次数。电压保留三位小数。历史记录编号、测量项和解释文字放在默认折叠的“详情”内；故障和命令错误直接显示。
-
-| 操作 | 行为 |
-| --- | --- |
-| 空循环稳光 | 使用面板的频率与 PD 目标，重复触发虚拟空循环；达标后可点“窗口反馈”接收主控实验触发 |
-| 窗口反馈 | 稳定后切到指定窗口反馈，等待主控实验触发 |
-| 保持输出 | 暂停调节并关闭模拟光门，保留 DDS 幅度设定 |
-| 详情 / 收起 | 展开或折叠测量窗口、历史记录及状态原因 |
-
-总时序运行时统一管理相关操作。参数框是手动准备输入；下方“目标”表示 ART 当前已接受的目标，修改输入框尚未执行时，两者可以不同。
+在波形和 Measurements 里查看实际收到的 PD 信号。稳光进度、READY 和采集结果在总时序窗口查看。
 
 现有示例反馈项为 **m18 / CH5 / 96–103 ms / Mean**，代码中通道编号为 4。其他原测量窗口继续用于监控。`1 V = 1 mW` 仅是当前单路仿真的标定；它不代表真机 PD 的换算关系。
 
@@ -258,44 +267,16 @@ RPyC 让 Python 程序通过网络调用远端 Python 服务的方法，底层�
 
 | ART 动作 | 参数 | 返回或用途 |
 | --- | --- | --- |
-| `prepare_rabi` | `target_rabi_mhz` | 返回接收确认、generation、选中的 preparation；此时不保证已稳定 |
-| `blank_cycle` | `generation` | 触发一轮空循环，返回 PD 读数、累计次数、连续达标次数和 `ready` |
-| 状态查询 | `ArtClient.status()` | 读取 `ready`、实测 PD、`pd_span_v`（峰峰波动）、`stable_for_s`、`sample_age_s`、`gate_state`、`gate_error` 及故障原因 |
-| `window_mode` | `generation` | 再次核验本组稳定与数据新鲜度，进入窗口反馈 |
-| `cycle` | `generation, pulse_us` | 触发虚拟实验点，等待采集及对应帧 DDS 反馈完成 |
-| `hold` / `off` | 可选 `generation` | 保持或置零，并关闭模拟光门 |
-| `set` | `PowerIntent` 字段 | 直接设置频率和 PD 目标，等待主控触发空循环 |
+| `prepare_rabi` | `target_rabi_mhz` | 查历史 PD 目标，返回本组编号 `generation` 和记录 |
+| `set` | `PowerIntent` 字段 | 直接设置 DDS 频率和 PD 目标，返回本组编号 |
+| 状态查询 | `ArtClient.status()` | 读取本组编号、`ready`、PD 读数、有效帧号或故障原因 |
+| `hold` / `off` | 可选 `generation` | 暂停反馈，保留或置零 DDS 幅度 |
 
-从 ART 仓库及其环境中调用：
+总程序先发目标，再根据同一组编号读 READY。准备期间，时序照常提供空循环，ART 根据收到的有效窗口更新状态。正式采集的触发由总时序发出。收到新目标、帧过期或 PD 偏出容差时，READY 会失效。
 
-```python
-import json
-from pathlib import Path
-from scope.simulation.lab import ArtClient
+本机仿真中，`VirtualTiming` 给模拟光路发触发，准备触发与正式采集点分开统计。模拟示波器收到波形后按原数据通路处理。真机联调时，由实际采集设备提供波形，总程序对接目标与状态接口。
 
-port = json.loads(Path('.venv/art-only-session.json').read_text())['art_port']
-with ArtClient(port) as art:
-    accepted = art.command('prepare_rabi', target_rabi_mhz=5.0)
-    generation = accepted['generation']
-    try:
-        status = accepted
-        while True:
-            if status['generation'] != generation or status['state'] == 'fault':
-                raise RuntimeError(status['reason'])
-            if status['ready']:
-                break
-            status = art.command('blank_cycle', generation=generation)
-        art.command('window_mode', generation=generation)
-        for pulse_us in [0, .1, .2, .3]:
-            result = art.command('cycle', generation=generation, pulse_us=pulse_us)
-    finally:
-        # generation 防止旧主控覆盖之后接管输出的新请求。
-        art.command('hold', generation=generation)
-```
-
-同一时刻只由一个主控调度。直接发 PD 目标或按 Rabi 查历史时，READY 都表示 PD 已稳定到本组目标。实际原子 Rabi 仍需扫描验证。状态过期、目标更换、暂停或进入扫描阶段后，准备许可失效。网络超时后，应重新查询 ART 的状态再决定下一步。
-
-内部 `power.command` 使用结果 Future，队列容量 16，未执行命令约 2 秒过期，RPyC handler 最多等待 6 秒；`power.status` 发布阶段、目标、实测、来源和计数。阶段配置仍走 `config.change` / `ConfigWorker`。UI 只发命令和显示结果，测量属于 `MeasurementProcessor`，PID 属于 `PidController`，反馈调度属于 Manager/Worker。
+内部 `power.command` 使用结果 Future，队列容量 16，未执行命令约 2 秒过期，RPyC handler 最多等待 6 秒；`power.status` 发布阶段、目标、实测、来源和计数。测量属于 `MeasurementProcessor`，PID 属于 `PidController`，反馈调度属于 Manager/Worker。
 
 </details>
 
@@ -362,12 +343,11 @@ ir_target_v = record['pd_targets']['ir_1013']['target_v']
 | `scope/io/ad9910_sender.py` | 远端显式返回 False 时作为失败，兼容原接口 None 返回 |
 | `scope/io/power_control.py` | 目标渐变、连续稳定判定、数据新鲜度、超时、取消、输出限幅与串行控制 |
 | `scope/io/window_power.py` | 空循环准备和扫描共用窗口反馈，按连续达标次数和样本新鲜度放行 |
-| `scope/io/window_runtime.py` | RPyC 请求经 EventBus 执行；配置确认、历史查询、空循环和扫描点触发确认；Hz→MHz 适配 |
+| `scope/io/window_runtime.py` | RPyC 请求经 EventBus 执行；测量配置核对、历史查询、目标和 PD 状态接口；Hz→MHz 适配 |
 | `scope/runtime/rabi_preparation.py` | 主控目标请求校验、本机历史查表和参考项目只读查询 |
 | `scope/ui/main_window.py`、`ui_bridge.py`、`panels/feedback_panel.py` | 仿真窗口关闭策略、状态桥接、展示暂停原因/跳帧计数 |
-| `scope/ui/panels/power_stage_panel.py` | 实验反馈操作面板；四行主视图、折叠详情、三位小数、故障直显 |
 | `scope/simulation/native.py`、`__main__.py` | 默认原生入口、独立主控、Rabi 曲线、结果与 CSV 后台写盘；表格列宽随窗口伸展 |
-| `scope/simulation/vendor_dds.py`、`window_device.py`、`window_sequence.py` | 原 DDS 服务适配、多通道触发帧、每组稳光/每点窗口反馈的时序 |
+| `scope/simulation/vendor_dds.py`、`window_device.py`、`window_sequence.py` | DDS 模拟适配、被动波形读取、虚拟总时序独立触发与采集 |
 | `scope/simulation/pd_sequence.py`、`pd_master.py` | 独立多功率 Rabi 时序、空循环计数、组间比较曲线 |
 | `scope/simulation/plant.py`、`rydberg.py`、`data/*.json` | 虚拟光路、七能级模型参数、历史记录及来源证据 |
 | `scope/simulation/art.py`、`dds.py`、`lab.py`、`sequence.py` | 早期仿真服务及共享命令/客户端/时序基础；部分仍被原生入口复用 |
@@ -390,14 +370,13 @@ DDSControl 的本地改动：
 ### 数据与控制路径
 
 ```text
-总时序 → RPyC prepare_rabi → ART 后台查历史 PD/窗口
-                              ↓
-               主控触发空循环 → 亮光窗 PID 稳光 → READY
-                              ↓
-总时序实验触发 → RawFrame → MeasurementProcessor → FittedSnapshot
-                                ├─ 原 ART 波形/测量/MiniChart
-                                └─ 获授权窗口 → FeedbackWorker/PID → RPyC → DDS
-未授权阶段、两次触发之间：保持 DDS 设定
+总程序 ── 目标 PD / Rabi ──→ ART
+总程序 ←── READY / 故障 ──── ART
+总时序 ──→ switch、空循环、正式采集
+
+PD 波形 → ART RawFrame → MeasurementProcessor → FittedSnapshot
+                                  ├─ 波形、测量和 MiniChart
+                                  └─ 有效窗口 → PID → RPyC → DDS
 ```
 
 原子模型沿用参考项目的七能级参数，固定 1013 nm 80 mW。Rabi 脉冲以虚拟微秒时间传播，统计为聚合二项计数，没有相机像素模型；示波器波形中的毫秒亮光段是实验阶段示例，不代表 Windows 具有微秒实时输出能力。
@@ -492,7 +471,7 @@ git diff --check
 | 参考项目双路预设进入 ART | 绑定 420/1013 nm PD 的通道和时间窗，校准电压换算，建立两路闭环；当前是单路示例 |
 | 扫描结果写回标定库 | 拟合并验证实际 Rabi 后按目标保存；失败/中止不能覆盖旧的已验证记录 |
 | 记录选择更智能 | 当前只精确查询；尚无插值、有效期/拟合质量筛选或大模型 agent |
-| ART 真机 | 安装 ArtDAQ、DMC 识别 USB3136A-D0、确认采集与窗口、接入真实触发阶段 |
+| ART 真机 | 安装 ArtDAQ、DMC 识别 USB3136A-D0、确认实际 PD 波形、测量窗口和总程序状态读取 |
 | 远端 DDSdef | 核对 IP/端口、方法、设备 ID/Profile、幅度/频率单位、极性及限幅；现有发送器用 `get_ad9910_service().adjust_amplitude(...)` |
 | 本地 DDS 真机 | 补原工程缺失模块，识别板卡并验证输出；DLL 成功加载不等于板卡可用 |
 | 时序与反馈验收 | 接入 TTL/外部主控，测延迟与抖动，验证失锁、取消、暗窗、断流和通信故障 |
@@ -662,7 +641,6 @@ doc/
 | A | [scope/simulation/vendor_dds.py](../scope/simulation/vendor_dds.py) |
 | A | [scope/simulation/window_device.py](../scope/simulation/window_device.py) |
 | A | [scope/simulation/window_sequence.py](../scope/simulation/window_sequence.py) |
-| A | [scope/ui/panels/power_stage_panel.py](../scope/ui/panels/power_stage_panel.py) |
 | A | [setup_native.cmd](../setup_native.cmd) |
 | A | [start_simulation.cmd](../start_simulation.cmd) |
 | A | [tests/test_power_control.py](../tests/test_power_control.py) |

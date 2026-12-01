@@ -27,9 +27,9 @@ from scope.simulation.pd_sequence import PdSequence
 
 
 class PdMasterWindow(QMainWindow):
-    def __init__(self, port):
+    def __init__(self, port, timing_port):
         super().__init__()
-        self.seq = PdSequence(port)
+        self.seq = PdSequence(port, timing_port)
         self.closing = False
         self.curves = {}
         self.drawn_points = 0
@@ -156,7 +156,7 @@ def main():
     if session.get("mode") not in ("art-only-simulation", "web-dds-simulation"):
         raise RuntimeError("本时序只连接本机 ART 仿真")
     app = QApplication(sys.argv)
-    window = PdMasterWindow(session["art_port"])
+    window = PdMasterWindow(session["art_port"], session["dds_port"])
     window.show()
     sys.exit(app.exec())
 

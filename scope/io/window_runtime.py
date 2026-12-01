@@ -4,19 +4,17 @@ import asyncio
 import json
 import threading
 import time
-from concurrent.futures import Future
 
 import rpyc
 from rpyc.utils.server import ThreadedServer
 
 from scope.io.power_control import PowerIntent
-from scope.runtime.config_change import ConfigChange
+from scope.io.ad9910_sender import Ad9910Sender
 from scope.runtime.rabi_preparation import SIMULATION_MEASUREMENT, RabiPreparationAgent
-from scope.simulation.art import PowerCommand, VirtualDdsSender
-from scope.simulation.plant import finite
+from scope.simulation.art import PowerCommand
 
 
-class VendorSender(VirtualDdsSender):
+class VendorSender(Ad9910Sender):
     async def _call_remote(self, conn, method, value):
         if method == "set_frequency":
             value /= 1e6
@@ -30,7 +28,7 @@ class WindowRuntime:
         self.processor = processor
         self.agent = RabiPreparationAgent(history_path)
         self.running = True
-        self.change_id = 0
+        self.manager.validate_window = self._check_active_setup
         owner = self
 
         class Service(rpyc.Service):
@@ -55,18 +53,7 @@ class WindowRuntime:
         self.port = self.server.port
 
     def status(self):
-        return dict(self.manager.cached_status(), dds=dict(self.device.latest))
-
-    async def change_mode(self, mode):
-        reply = Future()
-        self.change_id += 1
-        self.bus.publish(
-            "config.change",
-            ConfigChange(
-                self.device.config, {"simulation_mode": mode, "response": reply}, self.change_id
-            ),
-        )
-        await asyncio.wait_for(asyncio.wrap_future(reply), 2)
+        return self.manager.cached_status()
 
     def _check_setup(self, expected):
         config = self.device.config
@@ -97,39 +84,9 @@ class WindowRuntime:
         ):
             raise ValueError("ART 反馈和虚拟光路未指向同一个模拟 DDS 设备与 Profile")
 
-    async def _check_active_setup(self):
+    def _check_active_setup(self):
         preparation = self.manager.preparation
-        expected = preparation["measurement"] if preparation else SIMULATION_MEASUREMENT
-        try:
-            self._check_setup(expected)
-        except ValueError as exc:
-            await self.manager.fault(str(exc))
-            raise RuntimeError(self.manager.reason) from exc
-
-    async def _cycle(self, generation, pulse):
-        try:
-            capture = await asyncio.wait_for(
-                asyncio.wrap_future(self.device.request_cycle(pulse)), 3
-            )
-            deadline = time.monotonic() + 2
-            while self.manager.last_sequence < capture["sequence"]:
-                if time.monotonic() > deadline:
-                    raise TimeoutError("窗口反馈处理未完成")
-                await asyncio.sleep(0.01)
-            # Wait for the feedback send that may still be running for this frame.
-            async with self.manager._control_lock:
-                if generation != self.manager.generation:
-                    raise ValueError("窗口反馈许可已失效")
-                if self.manager.state == "fault":
-                    raise RuntimeError(self.manager.reason)
-                if self.manager.last_valid_window_sequence != capture["sequence"]:
-                    raise ValueError("本帧没有有效的亮光窗测量")
-                return dict(self.status(), capture=capture)
-        except Exception as exc:
-            if generation != self.manager.generation:
-                raise
-            await self.manager.fault(f"实验窗口反馈失败：{str(exc) or '采集超时'}")
-            raise RuntimeError(self.manager.reason) from exc
+        self._check_setup(preparation["measurement"] if preparation else SIMULATION_MEASUREMENT)
 
     async def run(self):
         await self.manager.initialize()
@@ -151,7 +108,6 @@ class WindowRuntime:
                         raise ValueError("prepare_rabi 只接受 target_rabi_mhz")
                     preparation = await asyncio.to_thread(self.agent.resolve, p["target_rabi_mhz"])
                     self._check_setup(preparation.measurement)
-                    await self.change_mode("preparing")
                     result = await self.manager.accept(
                         preparation.intent(), self.device.sequence, preparation=preparation
                     )
@@ -159,42 +115,11 @@ class WindowRuntime:
                     intent = PowerIntent(**p)
                     intent.validate()
                     self._check_setup(SIMULATION_MEASUREMENT)
-                    await self.change_mode("preparing")
                     result = await self.manager.accept(intent, self.device.sequence)
-                elif action == "window_mode":
-                    gen = p["generation"]
-                    if type(gen) is not int or gen != self.manager.generation:
-                        raise ValueError("准备目标已被替换")
-                    await self._check_active_setup()
-                    result = await self.manager.enter_windows(p["generation"])
-                    try:
-                        await self.change_mode("windows")
-                    except Exception as exc:
-                        await self.manager.fault(f"切换到窗口采集失败：{exc}")
-                        raise RuntimeError(self.manager.reason) from exc
-                elif action == "blank_cycle":
-                    gen = p["generation"]
-                    if (type(gen) is not int or gen != self.manager.generation
-                            or self.manager.phase != "preparing"):
-                        raise ValueError("需要本组有效的空循环准备许可")
-                    await self.manager.watchdog()
-                    if self.manager.state == "fault":
-                        raise RuntimeError(self.manager.reason)
-                    await self._check_active_setup()
-                    result = await self._cycle(gen, None)
-                elif action == "cycle":
-                    gen = p["generation"]
-                    if (type(gen) is not int or gen != self.manager.generation
-                            or self.manager.state != "window_feedback"):
-                        raise ValueError("需要本组有效的窗口反馈许可")
-                    pulse = finite(p["pulse_us"], "pulse_us", 0, 20)
-                    await self._check_active_setup()
-                    result = await self._cycle(gen, pulse)
                 elif action in ("hold", "off"):
                     result = await self.manager.hold(
                         off=action == "off", generation=p.get("generation")
                     )
-                    await self.change_mode("monitor")
                 else:
                     raise ValueError("未知指令")
                 cmd.response.set_result(result)

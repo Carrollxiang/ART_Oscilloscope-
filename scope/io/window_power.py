@@ -1,4 +1,4 @@
-"""Feedback on the illuminated window of each triggered cycle."""
+"""Adjust DDS and report PD readiness from incoming measurement windows."""
 
 import math
 import time
@@ -11,30 +11,28 @@ class WindowPowerManager(PowerFeedbackManager):
     MAX_SAMPLE_AGE_S = 0.3
 
     def __init__(self, *args, **kwargs):
-        self.phase = "monitor"
         self.preparation = None
-        self.blank_cycles = 0
+        self.has_settled = False
+        self.validate_window = None
         self.stable_cycles = 0
         self.window_updates = 0
         self.held_frames = 0
         self.last_valid_window_sequence = -1
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, controls_gate=False, **kwargs)
 
     def _ready(self, now):
         return (
-            self.phase == "preparing"
-            and self.state == "stable"
-            and self.gate_state == "closed"
-            and now - self.accepted_at < self.intent.timeout_s
+            self.state == "stable"
             and self.last_sample is not None
             and now - self.last_sample <= self.MAX_SAMPLE_AGE_S
         )
 
     def _power_snapshot(self, now):
+        status = super()._power_snapshot(now)
+        for field in ("gate_state", "gate_error", "scan_policy"):
+            status.pop(field)
         return dict(
-            super()._power_snapshot(now),
-            phase=self.phase,
-            blank_cycles=self.blank_cycles,
+            status,
             stable_cycles=self.stable_cycles,
             window_updates=self.window_updates,
             held_frames=self.held_frames,
@@ -48,39 +46,22 @@ class WindowPowerManager(PowerFeedbackManager):
     async def accept(self, intent, latest_acquired_sequence, *, preparation=None):
         intent.validate()
         async with self._control_lock:
-            self.phase = "preparing"
             self.preparation = None if preparation is None else preparation.summary()
-            self.blank_cycles = self.stable_cycles = 0
+            self.has_settled = False
+            self.stable_cycles = 0
             self.last_valid_window_sequence = -1
-            result = await self._accept_intent(intent, latest_acquired_sequence, open_gate=False)
+            result = await self._accept_intent(intent, latest_acquired_sequence)
             if result["state"] != "fault":
                 self.measured_mw = self.last_sample = None
-                self.reason = "等待时序触发空循环"
+                self.reason = "等待有效 PD 窗口"
                 self._publish_power()
             return self.cached_status()
 
-    async def enter_windows(self, generation):
-        async with self._control_lock:
-            if type(generation) is not int or generation != self.generation:
-                raise ValueError("准备目标已被替换")
-            if not self._ready(self.clock()):
-                raise ValueError("请先执行空循环并确认 PD 稳定")
-            self.phase, self.state = "windows", "window_feedback"
-            self.reason = "实验亮光窗反馈，窗口之间保持 DDS 幅度"
-            self._publish_power()
-            return self.cached_status()
-
-    async def hold(self, **kwargs):
-        await super().hold(close_gate=True, **kwargs)
-        self.phase = "monitor"
-        self._publish_power()
-        return self.cached_status()
-
     async def watchdog(self):
         async with self._control_lock:
-            if (self.phase == "preparing" and self.state in ("adjusting", "stable")
+            if (self.state == "adjusting" and not self.has_settled
                     and self.clock() - self.accepted_at >= self.intent.timeout_s):
-                await self._fault("空循环准备超时：请检查触发、PD 测量或目标是否可达")
+                await self._fault("稳光超时，请检查 PD 窗口或目标是否可达")
             self._publish_power()
 
     def _track_preparation(self, captured_at, value, fraction):
@@ -98,18 +79,31 @@ class WindowPowerManager(PowerFeedbackManager):
 
         if (self.stable_cycles >= self.MIN_STABLE_CYCLES
                 and captured_at - self.stable_since >= self.intent.settle_s):
-            self.state, self.reason = "stable", "连续空循环达标，可以开始本组扫描"
+            self.has_settled = True
+            self.state, self.reason = "stable", "PD 连续达标"
         else:
-            self.state, self.reason = "adjusting", "继续空循环稳光"
+            self.state, self.reason = "adjusting", "PD 正在稳定"
 
     async def _dispatch_snapshot(self, snapshot):
         async with self._control_lock:
-            preparing = self.phase == "preparing" and self.state in ("adjusting", "stable")
-            if not preparing and self.state != "window_feedback":
+            if self.state not in ("adjusting", "stable"):
                 return
             if snapshot.sequence_num <= max(self.min_sequence, self.last_sequence):
                 return
             self.last_sequence = snapshot.sequence_num
+            now = self.clock()
+            captured_at = snapshot.captured_at if snapshot.captured_at is not None else now
+            if captured_at < self.accepted_at or now - captured_at > self.MAX_SAMPLE_AGE_S:
+                return
+            if not self.has_settled and now - self.accepted_at >= self.intent.timeout_s:
+                await self._fault("稳光超时，请检查 PD 窗口或目标是否可达")
+                return
+            if self.validate_window is not None:
+                try:
+                    self.validate_window()
+                except ValueError as exc:
+                    await self._fault(str(exc))
+                    return
             value = snapshot.as_flat_dict().get(self.measurement_key)
             worker = self._workers["power"]
             if self.measurement_key not in (snapshot.feedback_allowed_tags or ()):
@@ -121,14 +115,10 @@ class WindowPowerManager(PowerFeedbackManager):
             if value is None or not math.isfinite(value):
                 await self._fault("反馈窗口测量无效")
                 return
-            now = self.clock()
-            captured_at = snapshot.captured_at if snapshot.captured_at is not None else now
-            if now - captured_at > self.MAX_SAMPLE_AGE_S:
-                return
             self.last_sample = captured_at
             self.measured_mw = value
             fraction = 1.0
-            if preparing and self.intent.ramp_s:
+            if self.intent.ramp_s:
                 fraction = min(1.0, (now - self.accepted_at) / self.intent.ramp_s)
             self.setpoint_mw = self.ramp_from + (self.intent.power_mw - self.ramp_from) * fraction
             worker.set_setpoint(self.setpoint_mw, reset=False)
@@ -145,9 +135,6 @@ class WindowPowerManager(PowerFeedbackManager):
                     return
 
             self.last_valid_window_sequence = snapshot.sequence_num
-            if preparing:
-                self.blank_cycles += 1
-                self._track_preparation(captured_at, value, fraction)
-            else:
-                self.window_updates += 1
+            self.window_updates += 1
+            self._track_preparation(captured_at, value, fraction)
             self._publish_power()

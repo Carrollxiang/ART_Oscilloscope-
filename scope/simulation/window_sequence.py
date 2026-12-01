@@ -1,6 +1,9 @@
 """Prepare each Rabi group with blank shots, then scan with window feedback."""
 
+import json
 import time
+
+import rpyc
 
 from scope.runtime.rabi_preparation import validate_rabi_request
 
@@ -9,34 +12,73 @@ from .rydberg import RydbergModel
 from .sequence import Sequencer
 
 
-def prepare_windows(client, accepted, stop_event, on_blank):
+class VirtualTiming:
+    """Drive the simulated switch and readout separately from ART's feedback endpoint."""
+
+    def __init__(self, port):
+        self.conn = rpyc.connect("127.0.0.1", port, config={"sync_request_timeout": 3})
+        self.next_shot_at = 0.0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.conn.close()
+
+    def capture(self, art, generation, pulse_us=None, *, require_ready=False):
+        time.sleep(max(0.0, self.next_shot_at - time.monotonic()))
+        status = art.status()
+        Sequencer._check_generation(status, generation)
+        if require_ready and not status["ready"]:
+            raise RuntimeError("ART 尚未确认本组 PD 稳定")
+        capture = json.loads(self.conn.root.timing_shot_json(pulse_us))
+        self.next_shot_at = time.monotonic() + 0.1
+
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            status = art.status()
+            Sequencer._check_generation(status, generation)
+            if status["last_valid_window_sequence"] == capture["sequence"]:
+                return status, capture
+            if status["sequence"] > capture["sequence"]:
+                raise RuntimeError("ART 已跳过本次 PD 波形")
+            time.sleep(0.01)
+        raise TimeoutError("未收到本次 PD 波形的反馈")
+
+
+def prepare_windows(client, timing, accepted, stop_event, on_blank):
     generation = accepted["generation"]
     Sequencer._check_generation(accepted, generation)
+    blank_cycles = 0
     while not stop_event.is_set():
-        state = client.command("blank_cycle", generation=generation)
-        Sequencer._check_generation(state, generation)
-        on_blank(state)
+        state, _ = timing.capture(client, generation)
+        blank_cycles += 1
+        on_blank(state, blank_cycles)
         if state["ready"] and not stop_event.is_set():
-            return client.command("window_mode", generation=generation)
+            return dict(state, blank_cycles=blank_cycles)
     return None
 
 
 class WindowSequencer(Sequencer):
     rabi_policy = "windows"
 
+    def __init__(self, art_port, timing_port):
+        super().__init__(art_port)
+        self.timing_port = timing_port
+
     def _normalize_rabi_job(self, job):
         return validate_rabi_request(job)
 
-    def _on_blank(self, state):
+    def _on_blank(self, state, count):
         with self.lock:
-            self._event(f"空循环 {state['blank_cycles']}：PD {state['measured_mw']:.3f} V")
+            self._event(f"空循环 {count}：PD {state['measured_mw']:.3f} V")
 
     def _run_rabi(self):
         generation = None
         started = time.monotonic()
         model = RydbergModel(self.rabi_job["seed"])
         try:
-            with ArtClient(self.art_port) as client:
+            with ArtClient(self.art_port) as client, VirtualTiming(self.timing_port) as timing:
                 for index, group in enumerate(self.rabi_job["groups"]):
                     if self.cancel_event.is_set():
                         break
@@ -55,7 +97,7 @@ class WindowSequencer(Sequencer):
                         self._event(
                             f"ART 采用记录 {preparation['record_id']}，PD 目标 {preparation['pd_target_v']:.3f} V"
                         )
-                    permission = prepare_windows(client, accepted, self.cancel_event, self._on_blank)
+                    permission = prepare_windows(client, timing, accepted, self.cancel_event, self._on_blank)
                     if permission is None:
                         break
                     prepared = time.monotonic() - started
@@ -80,9 +122,9 @@ class WindowSequencer(Sequencer):
                             break
                         with self.lock:
                             self.point_index = point
-                        result = client.command("cycle", generation=generation, pulse_us=pulse)
-                        self._check_generation(result, generation)
-                        capture = result["capture"]
+                        result, capture = timing.capture(
+                            client, generation, pulse, require_ready=point == 0,
+                        )
                         observation = model.acquire(
                             pulse,
                             capture["peak_mw"],
@@ -120,7 +162,7 @@ class WindowSequencer(Sequencer):
                 with self.lock:
                     self.state = "cancelled" if self.cancel_event.is_set() else "completed"
                     self.phase = self.state
-                    self._event("实验已结束；门控关闭，DDS 幅度保持")
+                    self._event("实验已结束，DDS 幅度保持")
         except Exception as exc:
             self._pause_owned(generation)
             with self.lock:

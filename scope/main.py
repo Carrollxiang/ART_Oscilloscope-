@@ -237,7 +237,6 @@ class ScopeApp:
         if self._simulation_dds_port is None:
             self._auto_load_feedback_workers()
         else:
-            from scope.ui.panels.power_stage_panel import PowerStagePanel
             from pathlib import Path
             path = Path(ConfigManager.default_filepath())
             cfg = ConfigManager.load_json(path) if path.exists() else ConfigManager.load_project_default_config()
@@ -249,9 +248,6 @@ class ScopeApp:
             # Keep physical targets/driver tests out of this isolated simulation.
             self.main_win.actionLoadConfig.setEnabled(False)
             self.main_win.device_panel.setEnabled(False)
-            self.main_win.power_panel = PowerStagePanel(self._event_bus)
-            self.main_win.tabWidget.addTab(self.main_win.power_panel, "实验反馈")
-            self._ui_bridge.signal_power_status.connect(self.main_win.power_panel.on_status)
             self.main_win.tabWidget.setCurrentWidget(self.main_win.tabMeasurements)
             # In triggered mode there may be no frames between experiments.
             from PyQt6.QtCore import QTimer
@@ -485,15 +481,7 @@ class ScopeApp:
         收到 ART 配置变更 → 重建设备。
         """
         if self._simulation_dds_port is not None:
-            reply = params.get("response")
-            try:
-                if "simulation_mode" not in params:
-                    raise ValueError("仿真采集参数固定；不连接 ART 驱动")
-                self.device.set_mode(params["simulation_mode"])
-                if reply and not reply.done(): reply.set_result(True)
-            except Exception as exc:
-                if reply and not reply.done(): reply.set_exception(exc)
-            return
+            return  # Keep the virtual acquisition configuration isolated from hardware.
         self._art_params = params
         old_device = self.device
         old_config = self._config

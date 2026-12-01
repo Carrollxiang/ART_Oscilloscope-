@@ -1,4 +1,3 @@
-from dataclasses import replace
 from unittest.mock import AsyncMock
 
 import numpy as np
@@ -77,7 +76,7 @@ async def test_dark_invalid_ratio_holds_without_pausing_then_valid_window_resume
         await manager.stop()
 
 
-async def test_blank_cycles_then_window_pid_and_hold_between_triggers():
+async def test_passive_feedback_uses_only_authorized_windows():
     bus = EventBus()
     for name in ("frame.fitted", "feedback.status", "power.status"):
         bus.register_topic(name)
@@ -90,18 +89,17 @@ async def test_blank_cycles_then_window_pid_and_hold_between_triggers():
     await mgr.initialize()
     try:
         await mgr.accept(PowerIntent(80e6, 1, ramp_s=0, settle_s=0.1), 0)
-        with pytest.raises(ValueError):
-            await mgr.enter_windows(mgr.generation)
+        assert not mgr.cached_status()["ready"]
         await mgr._dispatch_snapshot(FittedSnapshot(1, {"m18": 1}))
-        assert mgr.blank_cycles == 0
+        assert mgr.window_updates == 0
         for seq in range(2, 5):
             now[0] = seq * 0.15
             await mgr._dispatch_snapshot(
                 FittedSnapshot(seq, {"m18": 1}, feedback_allowed_tags=frozenset({"m18"}))
             )
-        assert mgr.blank_cycles == 3
-        await mgr.enter_windows(mgr.generation)
-        sender.set_gate.assert_awaited_once_with(False)
+        assert mgr.window_updates == 3
+        assert mgr.cached_status()["ready"]
+        sender.set_gate.assert_not_awaited()
         before = sender.adjust_delta.await_count
         await mgr._dispatch_snapshot(
             FittedSnapshot(5, {"m18": 0}, feedback_allowed_tags=frozenset())
@@ -117,7 +115,8 @@ async def test_blank_cycles_then_window_pid_and_hold_between_triggers():
         assert sender.adjust_delta.await_count == before + 1
         now[0] = 10
         await mgr.watchdog()  # waiting for another trigger is a hold, not lost acquisition
-        assert mgr.state == "window_feedback"
+        assert mgr.state == "adjusting"
+        assert not mgr.cached_status()["ready"]
         await mgr._dispatch_snapshot(
             FittedSnapshot(7, {"m18": 0.999}, feedback_allowed_tags=frozenset({"m18"}))
         )
@@ -125,18 +124,18 @@ async def test_blank_cycles_then_window_pid_and_hold_between_triggers():
             FittedSnapshot(8, {"m18": 0.8}, feedback_allowed_tags=frozenset({"m18"}))
         )
         assert sender.adjust_delta.await_count == before + 2
+        await mgr.hold()
+        sender.set_gate.assert_not_awaited()
     finally:
         await mgr.stop()
 
 
-@pytest.mark.parametrize("close_result", [True, False, TimeoutError("gate offline")])
-async def test_watchdog_stops_feedback_and_reports_gate_result(close_result):
+async def test_watchdog_reports_timeout_without_gate_control():
     bus = EventBus()
     for name in ("frame.fitted", "feedback.status", "power.status"):
         bus.register_topic(name)
     sender = AsyncMock()
     sender.set_frequency.return_value = True
-    sender.set_gate.side_effect = [True, close_result]
     now = [0.0]
     mgr = WindowPowerManager(bus, Ad9910Target("127.0.0.1", 1), sender, clock=lambda: now[0])
     await mgr.initialize()
@@ -146,12 +145,10 @@ async def test_watchdog_stops_feedback_and_reports_gate_result(close_result):
         await mgr.watchdog()
         await mgr.watchdog()
         state = mgr.cached_status()
-        closed = close_result is True
         assert state["state"] == "fault" and not state["ready"]
-        assert state["gate_state"] == ("closed" if closed else "unknown")
-        assert bool(state["gate_error"]) is not closed
-        assert "空循环准备超时" in state["reason"]
-        assert [call.args for call in sender.set_gate.await_args_list] == [(False,), (False,)]
+        assert "gate_state" not in state
+        assert "稳光超时" in state["reason"]
+        sender.set_gate.assert_not_awaited()
         sender.adjust_delta.assert_not_awaited()
     finally:
         await mgr.stop()
@@ -167,7 +164,7 @@ def test_original_scopeapp_with_vendor_dds_prepares_once_per_group():
     from scope.simulation.lab import ArtClient
     from scope.simulation.pd_sequence import PdSequence
     from scope.simulation.vendor_dds import VendorDds
-    from scope.simulation.window_sequence import WindowSequencer
+    from scope.simulation.window_sequence import VirtualTiming, WindowSequencer
 
     app = QApplication.instance() or QApplication([])
     vendor = VendorDds()
@@ -176,10 +173,23 @@ def test_original_scopeapp_with_vendor_dds_prepares_once_per_group():
     try:
         scope.start()
         before = vendor.hub.get_state_snapshot()["revision"]
-        specs = scope._processor.get_specs()
-        scope._processor.set_specs([
-            replace(s, start_ms=95.0) if s.tag == "m18" else s for s in specs
-        ])
+        panel = scope.main_win.measure_panel
+        specs = panel.get_measurement_specs()
+
+        def apply_measurement_window(start_ms):
+            panel.set_config([
+                dict(spec, start_ms=start_ms) if spec["tag"] == "m18" else spec
+                for spec in specs
+            ])
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                app.processEvents()
+                if any(s.tag == "m18" and s.start_ms == start_ms for s in scope._processor.get_specs()):
+                    return
+                time.sleep(0.01)
+            pytest.fail("PD window change was not applied")
+
+        apply_measurement_window(95.0)
         with ArtClient(scope._power_runtime.port) as client:
             with pytest.raises(ValueError, match="没有 4.5"):
                 client.command("prepare_rabi", target_rabi_mhz=4.5)
@@ -189,8 +199,8 @@ def test_original_scopeapp_with_vendor_dds_prepares_once_per_group():
                 client.command("prepare_rabi", target_rabi_mhz=3)
             assert client.status()["state"] == "idle"
         assert vendor.hub.get_state_snapshot()["revision"] == before
-        scope._processor.set_specs(specs)
-        seq = WindowSequencer(scope._power_runtime.port)
+        apply_measurement_window(96.0)
+        seq = WindowSequencer(scope._power_runtime.port, vendor.port)
         job = make_rabi_request({"rabi_mhz": [3, 5], "pulse_points": 3, "pulse_stop_us": 0.2})
         seq.start_rabi(job)
         deadline = time.monotonic() + 25
@@ -209,7 +219,8 @@ def test_original_scopeapp_with_vendor_dds_prepares_once_per_group():
         assert all(r["ready_confirmed"] and r["record_id"] for r in state["results"])
         assert all(not r["rabi_verified"] for r in state["results"])
         assert all(set(g) == {"target_rabi_mhz"} for g in state["rabi_job"]["groups"])
-        assert scope.feedback_mgr.window_updates == 6
+        assert scope.feedback_mgr.window_updates == 6 + sum(p["blank_cycles"] for p in state["prepared"])
+        assert all(scope.main_win.tabWidget.tabText(i) != "实验反馈" for i in range(scope.main_win.tabWidget.count()))
         assert all(r["frequency_hz"] >= 60e6 for r in state["results"])
         before = vendor.hub.get_state_snapshot()["revision"]
         for _ in range(15):
@@ -220,15 +231,18 @@ def test_original_scopeapp_with_vendor_dds_prepares_once_per_group():
         with ArtClient(scope._power_runtime.port) as client:
             accepted = client.command("set", frequency_hz=80e6, power_mw=0.8, ramp_s=1)
             assert not accepted["ready"]
-            assert accepted["gate_state"] == "closed"
-            assert accepted["blank_cycles"] == 0
-            with pytest.raises(ValueError, match="先执行空循环"):
-                client.command("window_mode", generation=accepted["generation"])
-            with pytest.raises(ValueError, match="窗口反馈许可"):
-                client.command("cycle", generation=accepted["generation"], pulse_us=0.2)
+            assert "gate_state" not in accepted
+            for action in ("window_mode", "blank_cycle", "cycle"):
+                with pytest.raises(ValueError, match="未知指令"):
+                    client.command(action, generation=accepted["generation"], pulse_us=0.2)
+            with VirtualTiming(vendor.port) as timing:
+                with pytest.raises(RuntimeError, match="ART 尚未确认"):
+                    timing.capture(client, accepted["generation"], 0.2, require_ready=True)
+            assert client.status()["state"] == "adjusting"
+            assert vendor.sample()["pulse_count"] == 6
             client.command("hold", generation=accepted["generation"])
 
-        pd = PdSequence(scope._power_runtime.port)
+        pd = PdSequence(scope._power_runtime.port, vendor.port)
         pd.start(targets_v=[0.432, 0.768, 1.2], frequency_mhz=80, points=3, pulse_end_us=0.4)
         deadline = time.monotonic() + 20
         while pd.thread.is_alive() and time.monotonic() < deadline:
@@ -242,20 +256,21 @@ def test_original_scopeapp_with_vendor_dds_prepares_once_per_group():
         assert all(abs(g["target_v"] - g["measured_v"]) <= 0.01 for g in pd_state["groups"])
         assert [r["pulse_us"] for r in pd_state["points"]] == [0, 0.2, 0.4] * 3
         assert vendor.sample()["pulse_count"] == 15
-        assert scope.feedback_mgr.window_updates == 15
-        assert scope.feedback_mgr.cached_status()["gate_state"] == "closed"
+        blank_count = sum(p["blank_cycles"] for p in state["prepared"])
+        blank_count += sum(g["blank_cycles"] for g in pd_state["groups"])
+        assert scope.feedback_mgr.window_updates == 15 + blank_count
+        assert scope.feedback_mgr.cached_status()["state"] == "hold"
 
         scope.device.stop_acquisition()
         with ArtClient(scope._power_runtime.port) as client:
-            accepted = client.command("set", frequency_hz=80e6, power_mw=0.9)
-            assert accepted["gate_state"] == "closed"
-            with pytest.raises(RuntimeError, match="采集超时"):
-                client.command("blank_cycle", generation=accepted["generation"])
+            accepted = client.command("set", frequency_hz=80e6, power_mw=0.9,
+                                      ramp_s=0, settle_s=0.1, timeout_s=0.5)
+            with VirtualTiming(vendor.port) as timing:
+                with pytest.raises(RuntimeError, match="稳光超时"):
+                    timing.capture(client, accepted["generation"])
             fault = client.status()
             assert fault["state"] == "fault" and not fault["ready"]
-            assert "实验窗口反馈失败" in fault["reason"]
-            assert fault["gate_state"] == "closed"
-            assert not vendor.sample()["gate_open"]
+            assert vendor.sample()["pulse_count"] == 15
     finally:
         if seq:
             seq.close()

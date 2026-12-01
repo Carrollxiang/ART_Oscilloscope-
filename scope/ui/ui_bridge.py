@@ -47,7 +47,6 @@ class UIBridge(QObject):
 
     # 反馈状态 — 用于反馈面板 + 状态栏
     signal_feedback_status = pyqtSignal(object)  # FeedbackStatusSnapshot
-    signal_power_status = pyqtSignal(object)
 
     def __init__(self, event_bus: EventBus, parent=None):
         super().__init__(parent)
@@ -57,11 +56,6 @@ class UIBridge(QObject):
         self._raw_queue = event_bus.subscribe("frame.raw")
         self._fitted_queue = event_bus.subscribe("frame.fitted")
         self._status_queue = event_bus.subscribe("feedback.status")
-        try:
-            self._power_queue = event_bus.subscribe("power.status")
-        except KeyError:
-            self._power_queue = None
-        self._power_emitted = self._power_errors = 0
 
         # 统计
         self._raw_emitted = 0
@@ -98,9 +92,6 @@ class UIBridge(QObject):
                           "_fitted_emitted", "_fitted_errors", "signal_fitted")
         self._poll_latest(self._status_queue, self.signal_feedback_status,
                           "_status_emitted", "_status_errors", "signal_feedback_status")
-        if self._power_queue is not None:
-            self._poll_latest(self._power_queue, self.signal_power_status,
-                              "_power_emitted", "_power_errors", "signal_power_status")
 
     def _poll_latest(self, queue, signal, counter_attr: str, error_attr: str, name: str):
         """取队列中最新一项并 emit（丢弃中间积压的旧帧）。"""

@@ -122,7 +122,7 @@ def test_incompatible_history_rejected_before_pid(tmp_path, mutation):
         RabiPreparationAgent(path).resolve(3)
 
 
-async def test_ready_requires_consecutive_in_range_blank_cycles_and_freshness():
+async def test_ready_requires_consecutive_in_range_pd_windows_and_freshness():
     bus = EventBus()
     for name in ("frame.fitted", "feedback.status", "power.status"):
         bus.register_topic(name)
@@ -163,14 +163,12 @@ async def test_ready_requires_consecutive_in_range_blank_cycles_and_freshness():
         await sample(6, 0.432, captured_at=0.59)
         await manager.watchdog()
         assert not manager.cached_status()["ready"]
-        with pytest.raises(ValueError):
-            await manager.enter_windows(manager.generation)
         now[0] = 0.94
         await sample(7, 0.432, captured_at=0.92)
         assert manager.cached_status()["ready"]
         assert manager.cached_status()["sample_age_s"] == pytest.approx(0.02)
-        await manager.enter_windows(manager.generation)
+        await manager.hold(generation=manager.generation)
         assert not manager.cached_status()["ready"]
-        assert manager.state == "window_feedback"
+        sender.set_gate.assert_not_awaited()
     finally:
         await manager.stop()

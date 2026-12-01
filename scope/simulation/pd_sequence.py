@@ -8,13 +8,13 @@ from scope.io.power_control import PowerIntent
 from .lab import ArtClient
 from .plant import finite
 from .rydberg import RydbergModel
-from .sequence import Sequencer
-from .window_sequence import prepare_windows
+from .window_sequence import VirtualTiming, prepare_windows
 
 
 class PdSequence:
-    def __init__(self, port):
+    def __init__(self, port, timing_port):
         self.port = port
+        self.timing_port = timing_port
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.thread = None
@@ -54,9 +54,9 @@ class PdSequence:
     def cancel(self):
         self.stop_event.set()
 
-    def _show_blank(self, state):
+    def _show_blank(self, state, count):
         self._update(message=(
-            f"{state['target_mw']:.3f} V · 空循环 {state['blank_cycles']} 次 · "
+            f"{state['target_mw']:.3f} V · 空循环 {count} 次 · "
             f"PD {state['measured_mw']:.3f} V · 连续达标 {state['stable_cycles']} 次"
         ))
 
@@ -65,7 +65,7 @@ class PdSequence:
         error = None
         model = RydbergModel()
         try:
-            with ArtClient(self.port) as art:
+            with ArtClient(self.port) as art, VirtualTiming(self.timing_port) as timing:
                 for group, intent in enumerate(intents, start=1):
                     if self.stop_event.is_set():
                         break
@@ -73,7 +73,7 @@ class PdSequence:
                     self._update(message=f"{target:.3f} V · 等待空循环")
                     accepted = art.command("set", **vars(intent))
                     generation = accepted["generation"]
-                    permission = prepare_windows(art, accepted, self.stop_event, self._show_blank)
+                    permission = prepare_windows(art, timing, accepted, self.stop_event, self._show_blank)
                     if permission is None:
                         break
                     with self.lock:
@@ -85,9 +85,9 @@ class PdSequence:
                         if self.stop_event.is_set():
                             break
                         pulse = pulse_end_us * index / (points - 1)
-                        frame = art.command("cycle", generation=generation, pulse_us=pulse)
-                        Sequencer._check_generation(frame, generation)
-                        capture = frame["capture"]
+                        frame, capture = timing.capture(
+                            art, generation, pulse, require_ready=index == 0,
+                        )
                         observation = model.acquire(pulse, capture["peak_mw"], capture["frequency_hz"], 500)
                         with self.lock:
                             self.data["points"].append(dict(
@@ -113,6 +113,6 @@ class PdSequence:
             if error:
                 self._update(state="fault", message=error)
             elif self.stop_event.is_set():
-                self._update(state="cancelled", message="已停止，光门关闭，DDS 幅度保持")
+                self._update(state="cancelled", message="已停止，DDS 幅度保持")
             else:
-                self._update(state="completed", message="扫描完成，光门关闭，DDS 幅度保持")
+                self._update(state="completed", message="扫描完成，DDS 幅度保持")

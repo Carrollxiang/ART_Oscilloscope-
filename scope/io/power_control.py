@@ -54,11 +54,13 @@ Ranges and calibration are for the local demonstration. Hardware deployment need
 its own units, limits, PID tuning and actuator adapter.
 """
 
-    def __init__(self, event_bus, target, sender, *, clock=time.monotonic, measurement_key="power_mw"):
+    def __init__(self, event_bus, target, sender, *, clock=time.monotonic,
+                 measurement_key="power_mw", controls_gate=True):
         super().__init__(event_bus, worker_factory=lambda cfg: PowerFeedbackWorker(cfg, sender))
         self.clock = clock
         self.measurement_key = measurement_key
         self.sender = sender
+        self.controls_gate = controls_gate
         self.target = target
         self._control_lock = asyncio.Lock()
         self.intent = PowerIntent(80e6, 0)
@@ -128,9 +130,9 @@ its own units, limits, PID tuning and actuator adapter.
     async def accept(self, intent: PowerIntent, latest_acquired_sequence: int):
         intent.validate()  # Reject without interrupting the current request.
         async with self._control_lock:
-            return await self._accept_intent(intent, latest_acquired_sequence, open_gate=True)
+            return await self._accept_intent(intent, latest_acquired_sequence)
 
-    async def _accept_intent(self, intent, latest_acquired_sequence, *, open_gate):
+    async def _accept_intent(self, intent, latest_acquired_sequence):
         await self.pause_worker("power")
         self.generation += 1
         self.scan_policy = None
@@ -144,11 +146,9 @@ its own units, limits, PID tuning and actuator adapter.
         self.setpoint_mw = self.ramp_from
         self._zero_written = False
         try:
-            if not open_gate:
-                await self._set_gate(False)
             if not await self.sender.set_frequency(intent.frequency_hz):
                 raise RuntimeError("DDS 频率设置失败")
-            if open_gate and hasattr(self.sender, "set_gate"):
+            if self.controls_gate and hasattr(self.sender, "set_gate"):
                 await self._set_gate(True)
             self._workers["power"].set_setpoint(self.setpoint_mw)
             await self.resume_worker("power")
@@ -171,7 +171,7 @@ its own units, limits, PID tuning and actuator adapter.
             self.reason = "DDS 输出已关闭" if off else "反馈已暂停，保持当前 DDS 幅度"
             self.stable_since = None
             try:
-                if close_gate:
+                if self.controls_gate and close_gate:
                     await self._set_gate(False)
                 if off and not await self.sender.set_amplitude(0):
                     raise RuntimeError("DDS 幅度置零失败")
@@ -188,13 +188,14 @@ its own units, limits, PID tuning and actuator adapter.
         self.stable_since = None
         self.scan_policy = None
         self.reason = reason
-        if close_gate and hasattr(self.sender, "set_gate"):
-            try:
-                await self._set_gate(False)
-            except RuntimeError:
-                pass  # Keep the feedback fault and expose the gate failure separately.
-        gate_result = "光门已确认关闭" if self.gate_state == "closed" else "光门状态未知"
-        self.reason = f"{reason}。{gate_result}"
+        if self.controls_gate and hasattr(self.sender, "set_gate"):
+            if close_gate:
+                try:
+                    await self._set_gate(False)
+                except RuntimeError:
+                    pass  # Keep the feedback fault and expose the gate failure separately.
+            gate_result = "光门已确认关闭" if self.gate_state == "closed" else "光门状态未知"
+            self.reason = f"{reason}。{gate_result}"
         self._publish_power()
 
     async def begin_scan(self, generation: int, policy: str):

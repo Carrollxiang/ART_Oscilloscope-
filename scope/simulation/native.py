@@ -40,7 +40,7 @@ class MasterWindow(QMainWindow):
         super().__init__()
         self.scope = scope
         self.dds = dds
-        self.seq = WindowSequencer(scope._power_runtime.port)
+        self.seq = WindowSequencer(scope._power_runtime.port, scope.device.port)
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.future = None
         self.export_future = None
@@ -161,16 +161,8 @@ class MasterWindow(QMainWindow):
         busy = s["state"] in ("running", "stopping")
         self.start.setEnabled(not busy)
         self.cancel.setEnabled(busy)
-        self.dds.owned = self.art.get("phase") in ("preparing", "windows")
+        self.dds.owned = self.art.get("state") in ("adjusting", "stable")
         self.scope.main_win.feedback_panel.setEnabled(not self.dds.owned)
-        self.scope.main_win.power_panel.locked = busy
-        for button in (
-            self.scope.main_win.power_panel.prepare,
-            self.scope.main_win.power_panel.hold,
-        ):
-            button.setEnabled(not busy)
-        if busy:
-            self.scope.main_win.power_panel.windows.setEnabled(False)
         self.scope.main_win.tabMeasurements.setEnabled(not busy)
         if s["state"] in ("completed", "cancelled", "fault") and not self.saved:
             self.record_future = self.pool.submit(
@@ -188,7 +180,7 @@ class MasterWindow(QMainWindow):
             "stopping": "停止中",
         }
         self.status.setText(
-            f"{labels.get(s['state'], s['state'])} · 完成 {len(s['results'])} 点 · 已稳光 {len(s['prepared'])} 组 · 实验窗口反馈 {self.art.get('window_updates', 0)} 次\n{s['error'] or self.input_error or self.art.get('reason', '连接 ART')} "
+            f"{labels.get(s['state'], s['state'])} · 完成 {len(s['results'])} 点 · 已稳光 {len(s['prepared'])} 组 · ART 有效窗口 {self.art.get('window_updates', 0)} 次\n{s['error'] or self.input_error or self.art.get('reason', '连接 ART')} "
         )
         groups = (s["rabi_job"] or {}).get("groups", [])
         self.table.setRowCount(len(groups))

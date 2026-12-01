@@ -2,7 +2,9 @@
 
 import json
 import math
+import queue
 import threading
+import time
 
 import rpyc
 from devices.generators.adiclockevals.control_service.device_manager import FakeDeviceManager
@@ -10,7 +12,7 @@ from devices.generators.adiclockevals.control_service.hub import ControlHub
 from devices.generators.adiclockevals.control_service.rpyc_service import AD9910RPyCService
 from rpyc.utils.server import ThreadedServer
 
-from .plant import OpticalPlant
+from .plant import OpticalPlant, finite
 
 
 class VendorDds:
@@ -25,6 +27,8 @@ class VendorDds:
         self.plant = OpticalPlant()
         self.plant.set_gate(False)
         self.lock = threading.RLock()
+        self._captures = queue.Queue(maxsize=2)
+        self._shot_id = 0
         owner = self
 
         class Service(rpyc.Service):
@@ -43,18 +47,26 @@ class VendorDds:
                 with owner.lock:
                     return owner.api.adjust_amplitude(device, profile, delta)
 
-            def exposed_set_gate(self, device, profile, opened):
+            def exposed_timing_shot_json(self, pulse_us):
+                # Virtual timing calls this endpoint. The ART sender only writes DDS parameters.
+                if pulse_us is not None:
+                    pulse_us = finite(pulse_us, "pulse_us", 0, 20)
                 with owner.lock:
-                    return owner.plant.set_gate(opened)
+                    if owner._captures.full():
+                        raise RuntimeError("模拟 PD 波形尚未被读取")
+                    sample = owner.sample()
+                    if pulse_us is not None:
+                        owner.plant.run_pulse(pulse_us)
+                    owner._shot_id += 1
+                    capture = dict(sample, sequence=owner._shot_id, captured_at=time.monotonic())
+                    owner._captures.put_nowait(capture)
+                    return json.dumps(capture)
 
-            def exposed_run_pulse(self, device, profile, duration):
-                with owner.lock:
-                    owner.sample()
-                    return owner.plant.run_pulse(duration)
-
-            def exposed_sample_json(self):
-                with owner.lock:
-                    return json.dumps(owner.sample())
+            def exposed_next_capture_json(self):
+                try:
+                    return json.dumps(owner._captures.get(timeout=0.1))
+                except queue.Empty:
+                    return "null"
 
             def exposed_state_json(self):
                 return json.dumps(owner.hub.get_state_snapshot())
