@@ -20,14 +20,11 @@ source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
 
 ## 原生桌面窗口反馈仿真
 
-双击 [start_simulation.cmd](start_simulation.cmd)，打开原 ART 示波器、DDSControl 原生面板、总时序三个独立 PyQt 窗口，无浏览器、无 LabVIEW。
-ART 保留波形、Measurements、Feedback、MiniChart，并新增「实验反馈」页。
-DDS 面板复用相邻 DDSControl 仓库的 ControlHub、RPyC 服务和 8 个 Profile 参数。
+运行 [start_simulation.cmd](start_simulation.cmd) 打开 ART 示波器、DDSControl 原生面板和总时序窗口。首次运行需先准备相邻的 DDSControl 环境，再运行 [setup_native.cmd](setup_native.cmd)。
 
-主控每组只发送目标 Rabi；ART 的本地检索 agent 查历史 PD 目标，使用 ART 自己的 PID 配置常开稳光后返回 READY，主控才开始扫描。
-READY 确认 PD 已稳定，不代表本次原子 Rabi 已验证。实验中继续在指定亮光窗口做离散 PID，窗口之间保持 DDS 设置。
-默认示例为名义 Rabi 3/4/5 MHz、每组 25 点。当前已配置，可直接启动；重建运行 [setup_native.cmd](setup_native.cmd)。
-完整操作与接口统一见 [doc/README.md](doc/README.md)。
+在总时序窗口点「开始 Rabi 扫描」。总程序向 ART 下发每组目标。ART 从 PD 波形计算窗口测量值，反馈给 DDS，并在达标后回报 READY。空循环、实验触发和采集都由总时序执行。
+
+ART 使用原有的波形、Measurements、Feedback 和 MiniChart 界面。默认仿真示例为目标 Rabi 3、4、5 MHz，每组 25 个点。操作方法见 [使用说明](doc/README.md)。
 
 ## 从现有项目环境启动
 

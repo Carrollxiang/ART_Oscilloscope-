@@ -56,7 +56,7 @@ class MasterWindow(QMainWindow):
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
         layout.addWidget(
-            QLabel("主控发送目标 Rabi → ART 查历史 PD 目标 → 空循环稳光 → READY → 扫描")
+            QLabel("主程序下发目标 Rabi，收到 ART READY 后开始扫描")
         )
         row = QHBoxLayout()
         layout.addLayout(row)
