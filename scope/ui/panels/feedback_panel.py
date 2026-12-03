@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Optional, Callable
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QWidget,
     QVBoxLayout,
@@ -26,11 +26,12 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QFrame,
     QSizePolicy,
+    QMessageBox,
 )
 
 from scope.runtime.pid_controller import PidConfig
 from scope.runtime import FeedbackStatusSnapshot, FeedbackWorkerStatus
-from scope.io.feedback_command import FeedbackCommand
+from scope.io.feedback_control import FeedbackControl
 from scope.io.feedback_worker import Ad9910Target, DACTarget, FeedbackConfig, RtmqTarget
 
 logger = logging.getLogger(__name__)
@@ -763,7 +764,7 @@ class FeedbackPanel(QWidget):
         status_callback: Optional[Callable] = None,
         async_loop=None,
         event_bus=None,
-        command_id_provider: Optional[Callable[[], int]] = None,
+        feedback_control: Optional[FeedbackControl] = None,
     ):
         super().__init__(parent_widget)
         self._feedback_mgr = feedback_manager
@@ -771,17 +772,27 @@ class FeedbackPanel(QWidget):
         self._status_callback = status_callback
         self._async_loop = async_loop
         self._event_bus = event_bus
-        self._command_change_id = 0
-        self._command_id_provider = command_id_provider or self._next_command_id
+        self._feedback_control = feedback_control or (
+            FeedbackControl(event_bus) if event_bus is not None else None
+        )
+        self._pending_commands = []
+        self._command_timer = QTimer(self)
+        self._command_timer.timeout.connect(self._poll_command_results)
+        self._command_timer.start(100)
         self._card_widgets: dict[str, WorkerCard] = {}  # worker_id → WorkerCard
         self._worker_counter: int = len(self._card_widgets)
         self._last_status: Optional[FeedbackStatusSnapshot] = None
 
         self._setup_ui()
 
-    def _next_command_id(self) -> int:
-        self._command_change_id += 1
-        return self._command_change_id
+    def _poll_command_results(self):
+        commands, self._pending_commands = self._pending_commands, []
+        for command in commands:
+            if not command.completion.done():
+                self._pending_commands.append(command)
+            elif not command.completion.result()["ok"]:
+                result = command.completion.result()
+                QMessageBox.warning(self, "反馈命令未应用", result.get("message", result["error"]))
 
     def _setup_ui(self):
         """构建 UI"""
@@ -984,11 +995,16 @@ class FeedbackPanel(QWidget):
 
         dlg = PidEditDialog(self, pid_config=current, target=current_target)
         if dlg.exec() == QDialog.DialogCode.Accepted:
+            latest = next((w for w in self._last_status.workers if w.worker_id == worker_id), None)
+            if latest is None or latest.pid_revision != wdata.pid_revision:
+                QMessageBox.warning(self, "配置已更新", "运行配置已变化，请重新打开编辑窗口。")
+                return
             if dlg.result_config:
                 self._publish_feedback_command(
                     action="update_pid",
                     worker_id=worker_id,
                     pid_config=dlg.result_config,
+                    expected_pid_revision=wdata.pid_revision,
                 )
                 logger.info(f"Worker '{worker_id}' PID 参数更新已提交")
             new_target = dlg.result_target
@@ -1009,22 +1025,18 @@ class FeedbackPanel(QWidget):
         worker_id: str,
         config: Optional[FeedbackConfig] = None,
         pid_config: Optional[PidConfig] = None,
+        expected_pid_revision: Optional[int] = None,
     ):
         """发布反馈控制命令到 EventBus。"""
-        if not self._event_bus:
+        if self._feedback_control is None:
             logger.error("无法发布反馈命令: EventBus 未连接")
             return
 
-        self._event_bus.publish(
-            "feedback.worker.command",
-            FeedbackCommand(
-                action=action,
-                worker_id=worker_id,
-                config=config,
-                pid_config=pid_config,
-                change_id=self._command_id_provider(),
-            ),
+        command = self._feedback_control.submit(
+            action, worker_id, config=config, pid_config=pid_config,
+            expected_pid_revision=expected_pid_revision,
         )
+        self._pending_commands.append(command)
 
     # ── 状态查询 ───────────────────────────────────────────────
 

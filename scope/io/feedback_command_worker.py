@@ -58,15 +58,20 @@ class FeedbackCommandWorker:
 
     async def _apply_command(self, command: FeedbackCommand):
         """应用单条命令。"""
+        if command.completion is not None and command.completion.done():
+            self._commands_skipped += 1
+            return
         if (
             self._last_change_id is not None
             and command.change_id <= self._last_change_id
         ):
             self._commands_skipped += 1
+            command.complete({"ok": False, "error": "stale_command"})
             return
 
         self._last_change_id = command.change_id
 
+        result = {}
         try:
             if command.action == "add":
                 if command.config is None:
@@ -84,6 +89,11 @@ class FeedbackCommandWorker:
                 await self._feedback_manager.update_worker_pid(
                     command.worker_id,
                     command.pid_config,
+                    expected_pid_revision=command.expected_pid_revision,
+                )
+            elif command.action == "set_setpoint":
+                result = await self._feedback_manager.set_worker_setpoint(
+                    command.worker_id, command.setpoint,
                 )
             elif command.action == "update_target":
                 if command.config is None or command.config.target is None:
@@ -98,26 +108,34 @@ class FeedbackCommandWorker:
                 await self._feedback_manager.load_config(command.config_list)
             else:
                 raise ValueError(f"unknown feedback command: {command.action}")
-        except Exception:
+        except Exception as exc:
             self._commands_failed += 1
             logger.exception(
                 "FeedbackCommandWorker 执行命令失败: action=%s worker_id=%s",
                 command.action,
                 command.worker_id,
             )
+            error = ("worker_not_found" if isinstance(exc, KeyError) else
+                     "invalid_value" if isinstance(exc, (ValueError, TypeError)) else
+                     "execution_failed")
+            command.complete({"ok": False, "error": error, "message": str(exc)})
             return
 
         self._commands_applied += 1
+        command.complete({"ok": True, **result})
         logger.info(
-            "FeedbackCommandWorker 已应用命令 #%s: %s %s",
+            "FeedbackCommandWorker 已应用命令 #%s: %s %s request=%s",
             command.change_id,
             command.action,
             command.worker_id,
+            command.request_id,
         )
 
     def stop(self):
         """停止 Worker。"""
         self._running = False
+        for command in self._queue.dequeue_all():
+            command.complete({"ok": False, "error": "service_stopping"})
         logger.info(
             "FeedbackCommandWorker 已停止 "
             "(received=%s, applied=%s, skipped=%s, failed=%s)",

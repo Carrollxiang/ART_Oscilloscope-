@@ -20,13 +20,14 @@ source_commit: c283021c01601d59bee7478596f860049da78ba8
 
 Manager 持有一个 `frame.fitted` 订阅，每帧只调用一次 `as_flat_dict()`，按 worker.measurement_key 获取值，再用 asyncio.gather 并发分发。key 必须与 MeasurementSpec.tag 一致；分发时先查 invalid_reasons，命中则调用 report_invalid() 暂停对应 worker 并记录原因，该帧不调用 process()；其余缺失值不调用该 worker。Worker 被动接收值，不独立订阅总线。Manager 停止时移除共享订阅。
 
-UI 发布 `feedback.worker.command`，FeedbackCommandWorker 消费后调用 Manager；UI 不直接修改 worker。命令以 change_id 去重：
+UI、配置加载和 RPyC 通过共享 FeedbackControl 发布 `feedback.worker.command`，FeedbackCommandWorker 消费后调用 Manager；网络线程和 UI 不直接修改 worker。编号分配与发布有序，命令以 change_id 去重：
 
 | action | 所需额外字段 | 行为 |
 | --- | --- | --- |
 | add | config: FeedbackConfig | 创建并启动 worker |
 | pause / resume / remove | worker_id | 暂停、恢复或停止并移除 |
 | update_pid | pid_config | 替换 PID 配置/控制器 |
+| set_setpoint | setpoint | 仅替换测量设定值并关闭该 worker 相对误差保护，保持运行状态 |
 | update_target | config 且 target 非空 | 更新目标并重建 sender |
 | load_batch | config_list | 批量恢复持久化配置 |
 
@@ -43,6 +44,24 @@ UI 发布 `feedback.worker.command`，FeedbackCommandWorker 消费后调用 Mana
 - `_processing` 防止重入发送；发送失败或异常后冷却 5 秒，再有数据才会继续尝试。
 - 当 max_error_ratio>0 且目标绝对值>1e-9，单帧相对误差超限则跳过并增加 frames_skipped；目标接近零时不执行此相对保护。
 - 每 trend_window 次成功反馈比较窗口首末误差绝对值，末误差增大则自动暂停。trend_window=0 禁用；等待人工恢复，不自动恢复。
+
+## RPyC 测量设定值控制（2026-12-03 功能增量）
+
+示波器默认在 `0.0.0.0:18864` 开启 [FeedbackRpycServer](../../scope/io/feedback_rpyc_server.py)。提供 `list_feedback_workers()`、`get_feedback_worker(worker_id)`、`set_feedback_setpoint(worker_id, value)`，不提供远程暂停、创建、删除或文件保存接口。查询在 asyncio 运行线程生成独立字典/列表快照，修改通过 EventBus；网络线程等待回执，Qt UI 和反馈处理不等待网络线程。启动与客户端示例见 [RPyC 指南](../guides/FEEDBACK_RPYC.md)。
+
+`value` 是 `PidConfig.preset_value`，单位跟随测量项：电压测量为 V，比值为无量纲；不是 DAC 输出电压。接受有限实数（含负值），拒绝 bool、字符串、None、NaN、无穷大及不能转换为有限 float 的值，不套用 DAC 的 0–5 V 限制。
+
+- 在一次无挂起的运行线程操作中，将 preset_value 改为新值，并将该 worker 的 max_error_ratio 设为 0。后者持续关闭，直到后续显式修改配置。
+- 设定值变化时重建 PID 控制器并清空趋势窗口；其他 PID 参数保持。相同设定值只关闭保护，不清空历史；两项都无变化则 changed=false。
+- 保持 RUNNING / PAUSED / IDLE、暂停原因、sender、设备定位、计数和发送失败冷却；last_error 用最新目标与最近测量值重新计算，没有测量时为 None。
+- 保留输出/积分限幅、无效测量暂停及趋势保护。目标变化不会自动恢复已暂停 worker，也不保证大范围切换一定收敛。
+- pid_revision 在 PID 配置实际更新时递增。正在等待的旧设备发送允许完成；其完成结果不能加入新版本的趋势窗口。成功回执不是旧指令撤回或物理稳定确认。
+- RPyC 成功结果含 ok、request_id、worker_id、previous_value、preset_value、max_error_ratio、status、changed；请求按实际执行顺序生效，后执行者覆盖先执行者。
+- 非法值、worker 不存在、队列满、执行异常和退出有失败回执。默认等待 3 秒；超时返回 error=timeout、outcome=unknown，不取消、不自动重试。退出先关闭入口和待处理回执，再停止命令消费者和运行线程；断开中的客户端也可能收到连接关闭异常。
+- UI 状态经 feedback.status → UIBridge 独立定时器同步；打开编辑窗口期间发生 PID 更新会提示重开，提交也携带 expected_pid_revision，拒绝尚未显示到 UI 的并发旧配置覆盖。
+- 不自动写配置文件；原有保存操作将新的 preset_value 和 max_error_ratio=0 一并保存，未保存则重启仍使用此前文件。
+
+服务关闭用 `--no-rpyc`，地址和端口用 `--rpyc-host` / `--rpyc-port`。服务在运行任务就绪后启动；启动时自动加载 worker 仍有原来的延迟，客户端以查询结果为准。端口绑定失败会明确记错误，本地示波器继续运行。只开放上述 exposed 方法，禁止公开/任意属性访问、远程 setattr/delattr 和 pickle，不启用网络自动发现。
 
 ## PID 数学
 

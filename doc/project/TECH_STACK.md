@@ -20,7 +20,7 @@ source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
 | 数值计算 | NumPy | 基础依赖 numpy>=1.24 |
 | UI | PyQt6、pyqtgraph | ui extra；Qt 主线程显示与交互 |
 | 异步运行 | 标准库 asyncio + executor | 独立线程事件循环；qasync 虽声明在 ui extra，但当前主程序未用它驱动 Qt |
-| 反馈通信 | RPyC | feedback extra；真实调用在 sender 层 |
+| 反馈通信 | RPyC | feedback extra；sender 外发与默认开启的入站设定值服务 |
 | ART 采集 | 仓库 artdaq 包 + 厂商驱动/DLL | 运行 hardware 模式需实际安装与设备 |
 | 配置 | JSON + dataclasses | 显式序列化，禁止直接 dump 数据类实例 |
 | 测试 | pytest、pytest-asyncio | 使用项目环境 |

@@ -317,22 +317,22 @@ class EventBus:
                 (q, cfg) for q, cfg in subscribers if q is not queue
             ]
 
-    def publish(self, topic: str, item: Any):
+    def publish(self, topic: str, item: Any) -> int:
         """
         向 topic 的所有 subscriber 队列写入数据。
 
         线程安全。满队列时按各队列自身策略处理。
-        单个队列的丢弃不影响其他队列。
+        单个队列的丢弃不影响其他队列。返回成功接收的订阅队列数；
+        这只确认入队，不确认业务执行，也不提供多订阅者事务。
         """
         with self._lock:
             subscribers = self._topics.get(topic)
             if not subscribers:
-                return  # 无 subscriber → 静默丢弃
+                return 0
             # 在锁外依次写入 (put 内部有自己的锁)
             queues = [q for q, _ in subscribers]
 
-        for q in queues:
-            q.put(item)
+        return sum(q.put(item) for q in queues)
 
     @property
     def topics(self) -> list[str]:

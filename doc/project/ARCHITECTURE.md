@@ -29,6 +29,8 @@ ArtDevice / SimulatorDevice callback
                                     └─ UIBridge → waveform UI
 
 UI command → EventBus command topic → runtime worker → state/data → UI
+RPyC setpoint → FeedbackControl → feedback.worker.command → FeedbackCommandWorker
+                                                        → FeedbackManager / Worker
 ```
 
 `_on_frame()` 只封装/发布 RawFrame 并做最小 UIBridge 非阻塞轮询。测量计算属于 MeasurementProcessor，PID 数学属于 PidController，反馈生命周期与网络发送调度属于 FeedbackManager / FeedbackWorker。
@@ -46,6 +48,8 @@ UI command → EventBus command topic → runtime worker → state/data → UI
 | ConfigWorker | [config_worker.py](../../scope/runtime/config_worker.py) | 配置去重、executor 中调用设备重配置 |
 | MeasurementConfigWorker | [measurement_config_worker.py](../../scope/runtime/measurement_config_worker.py) | 规格去重并更新处理器 |
 | FeedbackCommandWorker | [feedback_command_worker.py](../../scope/io/feedback_command_worker.py) | 消费反馈命令并调用 Manager API |
+| FeedbackControl | [feedback_control.py](../../scope/io/feedback_control.py) | UI/配置加载/RPyC 共用的编号、入队和进程内执行回执 |
+| FeedbackRpycServer | [feedback_rpyc_server.py](../../scope/io/feedback_rpyc_server.py) | 默认开启的测量设定值接口，网络线程不直接修改 worker |
 | FeedbackManager / Worker | [manager](../../scope/io/feedback_manager.py)、[worker](../../scope/io/feedback_worker.py) | 共享结果订阅、分发、PID 与发送生命周期 |
 | UIBridge | [ui_bridge.py](../../scope/ui/ui_bridge.py) | 订阅原始帧、结果和反馈状态，通过 Qt signal 进入主线程 |
 | ConfigManager | [settings.py](../../scope/config/settings.py) | JSON 保存/加载及配置恢复数据 |
@@ -57,6 +61,8 @@ UI command → EventBus command topic → runtime worker → state/data → UI
 - MeasurementProcessor 使用独立线程。
 - ScopeApp 使用独立 asyncio loop 线程，运行配置、测量规格、反馈命令、反馈分发和指标发布任务；并未用 qasync 驱动主事件循环。
 - 配置重建与发送器阻塞 RPC 通过 executor 执行。worker 并发由 asyncio 调度，不意味着每个 worker 有独立 OS 线程。
+- 2026-12-03 新增默认 `0.0.0.0:18864` 的 RPyC 监听线程及逐连接线程。查询切换到 asyncio loop 生成快照，修改经 EventBus 和执行回执；网络线程等待不会阻塞 Qt 主线程。启动、关闭和返回语义见 [RPyC 指南](../guides/FEEDBACK_RPYC.md)。
+- UIBridge.poll 只转发原始帧和测量结果；反馈状态由 Qt 主线程每 50 ms 单独消费，因此无采集帧时远程设定值仍同步到 UI。
 
 ## 数据模型与计算
 

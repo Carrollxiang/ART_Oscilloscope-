@@ -48,6 +48,8 @@ Python >=3.10。已创建环境后，通过该环境解释器安装所需 extras
 
 模拟模式只替换采集设备，反馈 sender 仍按目标配置发送。离线操作保持 target 为空；通讯测试按钮会加载 DLL 并操作 ArtDevice。
 
+RPyC 测量设定值服务默认开启，监听 `0.0.0.0:18864`；用 `--no-rpyc` 关闭，或用 `--rpyc-host` / `--rpyc-port` 调整。接口和客户端示例见 [远程反馈控制指南](FEEDBACK_RPYC.md)。
+
 配置文件加载先恢复 UI，再通过 config.change/load_batch 应用设备与反馈；配置保存格式见 [架构](../project/ARCHITECTURE.md) / [反馈规范](../specs/FEEDBACK_SPEC.md)。
 
 ## 测试

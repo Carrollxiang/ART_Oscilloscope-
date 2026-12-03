@@ -38,6 +38,7 @@ class FeedbackWorkerStatus:
     sender_error: str = ""             # sender 创建失败时的错误信息
     stop_reason: str = ""              # 自动暂停原因 (误差趋势变差等, 空=未自动暂停)
     frames_skipped: int = 0            # 单帧误差保护跳过的帧数
+    pid_revision: int = 0              # PID 配置版本，用于拒绝过期 UI 编辑
 
 
 @dataclass

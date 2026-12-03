@@ -1,0 +1,267 @@
+"""真实 loopback RPyC，运行线程与无硬件 worker 的集成验证。"""
+
+import asyncio
+import socket
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+import rpyc
+
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from scope.io.feedback_command_worker import FeedbackCommandWorker
+from scope.io.feedback_control import FeedbackControl
+from scope.io.feedback_manager import FeedbackManager
+from scope.io.feedback_rpyc_server import FeedbackRpycServer
+from scope.io.feedback_worker import FeedbackConfig
+from scope.runtime import DropStrategy, EventBus, PidConfig
+
+
+@pytest.fixture
+def runtime():
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    bus = EventBus()
+    bus.register_topic("feedback.worker.command", maxsize=32, on_drop=DropStrategy.BLOCK)
+    bus.register_topic("feedback.status", maxsize=2)
+    manager = FeedbackManager(bus)
+    consumer = FeedbackCommandWorker(bus, manager)
+    control = FeedbackControl(bus)
+
+    def run(coroutine):
+        return asyncio.run_coroutine_threadsafe(coroutine, loop).result(timeout=3)
+
+    async def setup():
+        await manager.add_worker(FeedbackConfig("w1", "m1", PidConfig(preset_value=0.8)))
+        return asyncio.create_task(consumer.run())
+
+    task = run(setup())
+    service = FeedbackRpycServer(control, manager, loop, host="127.0.0.1", port=0, timeout=1)
+    assert service.start()
+    state = SimpleNamespace(loop=loop, run=run, service=service, manager=manager,
+                            control=control, consumer=consumer, task=task)
+    try:
+        yield state
+    finally:
+        service.stop()
+
+        async def shutdown():
+            consumer.stop()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await manager.stop_all_workers()
+
+        run(shutdown())
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=3)
+        loop.close()
+
+
+def connect(runtime):
+    return rpyc.connect("127.0.0.1", runtime.service.port, config={"sync_request_timeout": 3})
+
+
+def test_list_get_set_and_paused_state(runtime):
+    with connect(runtime) as conn:
+        workers = conn.root.list_feedback_workers()
+        assert workers["ok"] and len(workers["workers"]) == 1
+        assert workers["workers"][0]["worker_id"] == "w1"
+        runtime.run(runtime.manager.pause_worker("w1"))
+        result = conn.root.set_feedback_setpoint("w1", 10.0)
+        assert result["ok"] and result["preset_value"] == 10
+        assert result["previous_value"] == 0.8
+        assert result["status"] == "paused"
+        assert result["max_error_ratio"] == 0
+        worker = conn.root.get_feedback_worker("w1")["worker"]
+        assert worker["preset_value"] == 10 and worker["status"] == "paused"
+        assert worker["max_error_ratio"] == 0
+        assert not conn.root.set_feedback_setpoint("w1", 10)["changed"]
+
+
+@pytest.mark.parametrize("value", [True, None, "2.0", float("inf"), float("nan"), 10**400])
+def test_remote_invalid_values(runtime, value):
+    with connect(runtime) as conn:
+        assert conn.root.set_feedback_setpoint("w1", value)["error"] == "invalid_value"
+        assert conn.root.get_feedback_worker("w1")["worker"]["preset_value"] == 0.8
+
+
+def test_missing_worker_and_narrow_service(runtime):
+    with connect(runtime) as conn:
+        assert conn.root.get_feedback_worker("missing")["error"] == "worker_not_found"
+        assert conn.root.set_feedback_setpoint("missing", 1)["error"] == "worker_not_found"
+        assert conn.root.get_feedback_worker(123)["error"] == "invalid_value"
+        assert conn.root.get_feedback_worker(None)["error"] == "invalid_value"
+        for name in ("_manager", "get_config", "pause_worker", "__dict__"):
+            with pytest.raises(AttributeError):
+                getattr(conn.root, name)
+
+
+def test_multiple_hosts_last_applied_wins(runtime):
+    def set_value(value):
+        with connect(runtime) as conn:
+            result = conn.root.set_feedback_setpoint("w1", value)
+            return result["ok"], result["preset_value"]
+
+    with ThreadPoolExecutor(max_workers=5) as executor:
+        results = list(executor.map(set_value, range(10)))
+    assert all(ok for ok, _ in results)
+    assert runtime.consumer.metrics["commands_skipped"] == 0
+    with connect(runtime) as conn:
+        assert conn.root.set_feedback_setpoint("w1", -4)["ok"]
+        assert conn.root.get_feedback_worker("w1")["worker"]["preset_value"] == -4
+
+
+def test_timeout_is_unknown_and_does_not_cancel_command(runtime):
+    runtime.consumer.stop()
+    runtime.run(asyncio.sleep(0.06))
+    runtime.service._timeout = 0.02
+    with connect(runtime) as conn:
+        result = conn.root.set_feedback_setpoint("w1", 9)
+        assert result["error"] == "timeout" and result["outcome"] == "unknown"
+        request_id = result["request_id"]
+        command = runtime.consumer._queue.get_nowait()
+        assert command.request_id == request_id
+        assert not command.completion.done()
+        runtime.run(runtime.consumer._apply_command(command))
+        assert command.completion.result()["ok"]
+        assert conn.root.get_feedback_worker("w1")["worker"]["preset_value"] == 9
+
+
+def test_queue_full_and_shutdown(runtime):
+    runtime.consumer.stop()
+    runtime.run(asyncio.sleep(0.06))
+    for _ in range(32):
+        runtime.control.submit("pause", "w1")
+    with connect(runtime) as conn:
+        assert conn.root.set_feedback_setpoint("w1", 9)["error"] == "queue_full"
+    runtime.service.stop()
+    assert not runtime.service._thread.is_alive()
+    assert runtime.service._set("w1", 3)["error"] == "service_stopping"
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", runtime.service.port), timeout=0.2)
+
+
+def test_bind_failure_is_reported_without_stopping_runtime(runtime, caplog):
+    failed = FeedbackRpycServer(
+        runtime.control, runtime.manager, runtime.loop,
+        host="127.0.0.1", port=runtime.service.port,
+    )
+    assert not failed.start()
+    assert "启动失败" in caplog.text
+    with connect(runtime) as conn:
+        assert conn.root.get_feedback_worker("w1")["ok"]
+
+
+def test_stop_completes_pending_wait_and_prevents_delayed_start(runtime, monkeypatch):
+    runtime.consumer.stop()
+    runtime.run(asyncio.sleep(0.06))
+    submitted = threading.Event()
+    original_submit = runtime.control.submit
+
+    def submit(*args, **kwargs):
+        command = original_submit(*args, **kwargs)
+        submitted.set()
+        return command
+
+    monkeypatch.setattr(runtime.control, "submit", submit)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        waiting = executor.submit(runtime.service._set, "w1", 5)
+        assert submitted.wait(1)
+        runtime.service.stop()
+        assert waiting.result(timeout=1)["error"] == "service_stopping"
+    # 停止早于异步启动回调时，不得重新建立监听。
+    assert not runtime.service.start()
+
+
+def test_default_enabled_and_cli_overrides(monkeypatch):
+    # 仅构造参数/应用，不启动 ScopeApp，不加载现场配置或运行反馈。
+    from scope.main import ScopeApp, build_argument_parser
+
+    args = build_argument_parser().parse_args([])
+    assert not args.no_rpyc
+    assert args.rpyc_host == "0.0.0.0" and args.rpyc_port == 18864
+    custom = build_argument_parser().parse_args(
+        ["--no-rpyc", "--rpyc-host", "127.0.0.1", "--rpyc-port", "19000"]
+    )
+    assert custom.no_rpyc and custom.rpyc_port == 19000
+    monkeypatch.setattr(ScopeApp, "_create_device", lambda self: object())
+    app = ScopeApp(mock=True)
+    assert app._rpyc_server is not None
+    assert app._rpyc_server.host == "0.0.0.0" and app._rpyc_server.port == 18864
+    app._async_loop.close()
+    disabled = ScopeApp(mock=True, rpyc_enabled=False)
+    assert disabled._rpyc_server is None
+    disabled._async_loop.close()
+
+
+def test_scope_app_lifecycle_with_isolated_configuration(monkeypatch, tmp_path):
+    from PyQt6.QtWidgets import QApplication
+    from scope.main import ScopeApp
+    from scope.config.settings import ConfigManager
+
+    qt = QApplication.instance() or QApplication([])
+
+    class Device:
+        def set_data_callback(self, callback):
+            self.callback = callback
+
+        def start_acquisition(self):
+            pass
+
+        def stop_acquisition(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ScopeApp, "_create_device", lambda self: Device())
+    monkeypatch.setattr(ScopeApp, "_startup_rpyc_ping", lambda self: None)
+    monkeypatch.setattr(ConfigManager, "load_default_measurements", lambda: [])
+
+    def auto_load(app):
+        app._feedback_control.submit(
+            "add", "w_local", config=FeedbackConfig("w_local", "m1", PidConfig(preset_value=1)),
+        )
+
+    monkeypatch.setattr(ScopeApp, "_auto_load_feedback_workers", auto_load)
+    app = ScopeApp(mock=True, rpyc_host="127.0.0.1", rpyc_port=0)
+    ready = threading.Event()
+    original_start = app._rpyc_server.start
+
+    def start_server():
+        original_start()
+        ready.set()
+
+    monkeypatch.setattr(app._rpyc_server, "start", start_server)
+    app.start()
+    try:
+        assert ready.wait(2)
+        with rpyc.connect("127.0.0.1", app._rpyc_server.port) as conn:
+            result = conn.root.set_feedback_setpoint("w_local", 5)
+            assert result["ok"]
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                qt.processEvents()
+                snapshot = app.main_win.feedback_panel._last_status
+                if snapshot and snapshot.workers[0].preset_value == 5:
+                    break
+                time.sleep(0.01)
+            else:
+                pytest.fail("UI did not receive remote setpoint status")
+            # 原有保存按钮使用的序列化路径保留新设定值与保护关闭状态。
+            path = tmp_path / "saved.json"
+            assert ConfigManager.save_to_file(app.main_win, str(path))
+            saved = ConfigManager.load_json(str(path))["feedback_workers"][0]["pid_config"]
+            assert saved["preset_value"] == 5 and saved["max_error_ratio"] == 0
+    finally:
+        app.stop()
+        app.main_win.close()
+        app.main_win.deleteLater()
+    assert not app._async_thread.is_alive()
+    assert app._async_loop.is_closed()
+    assert not app._rpyc_server._thread.is_alive()

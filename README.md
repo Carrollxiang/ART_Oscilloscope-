@@ -28,4 +28,6 @@ source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
 
 `--mock` 使用模拟采集；反馈目标若配置真实 IP，仍可产生网络发送。离线试用时保持反馈目标为空。实际设备运行、环境安装与验证步骤见 [运行指南](doc/guides/ENVIRONMENT.md)。
 
+反馈测量设定值 RPyC 服务默认监听 `0.0.0.0:18864`，支持查询 worker 和修改目标值；`--no-rpyc` 可关闭。用法与回执语义见 [RPyC 指南](doc/guides/FEEDBACK_RPYC.md)。
+
 项目环境当前采用 conda 布局 `.venv\python.exe`；`pyproject.toml` 的包版本与文档功能里程碑独立，详见 [技术栈](doc/project/TECH_STACK.md)。

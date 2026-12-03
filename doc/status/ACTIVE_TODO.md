@@ -21,9 +21,11 @@ source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
 | 通讯测试离开 Qt 主线程 | DevicePanel._run_test 直接加载 DLL / ArtDevice | 经 runtime 命令运行，UI 不做阻塞设备 I/O，有成功/失败状态回传 |
 | device.status 统一设备健康通知 | 现在是设备回调 → ScopeApp Qt signals；topic 未注册 | 定义载荷、注册/发布/消费路径，更新 EventBus 规范与回归 |
 | 明确配置应用时序与确认 | ConfigWorker executor 重建，无帧边界屏障/ack | 记录停止/配置/恢复顺序、应用失败语义，以回归验证承诺范围 |
-| 控制命令满队列处理 | BLOCK topic 经 publish 零超时入队，失败未反馈 | 明确拒绝/重试/确认机制，满队列不静默丢失关键命令 |
+| 其他控制命令满队列处理 | 反馈入口已检查 publish 接收数并提供执行回执；config/measurement 等调用方尚未统一处理零超时拒绝 | 按各控制面契约处理拒绝/确认，满队列不静默丢失关键命令 |
 
 ## P2：端到端与交互验收
+
+- [ ] RPyC 设定值服务跨主机连通性及实际反馈验收：核对监听 IP/端口、防火墙、worker ID，验证大范围目标切换后的物理响应；本机 loopback 和隔离 UI 测试不代替此项。
 
 - [ ] RTMQ 服务契约和 set_sideband 参数/单位兼容性确认；完成端到端发送记录。
 - [ ] DAC read/b_voltage/set_ab(0,b) 服务兼容性、反馈极性与 B 通道限幅实机验收，记录 A 通道归零行为。

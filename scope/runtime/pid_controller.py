@@ -81,6 +81,13 @@ class PidController:
 
     # ── 状态管理 ───────────────────────────────────────────────
 
+    def update_config(self, config: PidConfig, *, reset_history: bool = True):
+        """替换配置；仅修改误差保护时可保留已有误差窗口。"""
+        self._config = config
+        self._errors = deque(() if reset_history else self._errors, maxlen=config.window_size)
+        if reset_history:
+            self._last_error = 0.0
+
     def reset(self):
         """重置状态（用于重新启动）"""
         self._errors.clear()

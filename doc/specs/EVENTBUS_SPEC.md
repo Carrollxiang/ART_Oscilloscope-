@@ -27,7 +27,7 @@ maxsize 是每个订阅队列的容量，不是全 topic 共用容量。
 | `config.change` | ConfigChange | 8 | block | MainWindow 配置/加载路径 → ConfigWorker |
 | `measurement.specs.changed` | MeasurementSpecsChanged | 4 | drop_oldest | UI 完整规格快照 → MeasurementConfigWorker |
 | `measurement.remove` | str（测量 tag） | 8 | block | MeasurementPanel → MainWindow/MiniChart |
-| `feedback.worker.command` | FeedbackCommand | 32 | block | FeedbackPanel/批量加载 → FeedbackCommandWorker |
+| `feedback.worker.command` | FeedbackCommand | 32 | block | UI/批量加载/RPyC → FeedbackControl → FeedbackCommandWorker |
 | `feedback.status` | FeedbackStatusSnapshot | 2 | drop_oldest | FeedbackManager → UIBridge → FeedbackPanel |
 | `runtime.metrics` | RuntimeMetricsSnapshot | 2 | drop_oldest | ScopeApp 周期任务 → 诊断消费者预留 |
 
@@ -37,13 +37,13 @@ maxsize 是每个订阅队列的容量，不是全 topic 共用容量。
 
 - `register_topic(topic, maxsize, on_drop)` 幂等；重复注册保留首次配置。
 - `subscribe(topic)` 返回独立 BoundedQueue；未注册 topic 抛 KeyError。`unsubscribe(topic, queue)` 幂等移除订阅；topic 注册保留。
-- `publish(topic, item)` 在总线锁外依次入队；没有订阅时静默丢弃，没有返回投递确认。EventBus 不做 payload 类型检查。
+- `publish(topic, item)` 在总线锁外依次入队，返回成功接收的订阅队列数；没有订阅返回 0。返回值只确认入队，不确认业务执行，不提供多订阅者事务。EventBus 不做 payload 类型检查。
 - DROP_OLDEST 满时丢旧保新；DROP_NEWEST 满时拒绝新项。
-- BLOCK 只有调用 `BoundedQueue.put(item, timeout>0)` 才会等待。当前 `EventBus.publish` 调用 `put(item)`，默认 timeout=0，满队列立即失败，发布者不会获知失败。因此控制面没有可靠投递或重试保证。
+- BLOCK 只有调用 `BoundedQueue.put(item, timeout>0)` 才会等待。`EventBus.publish` 使用默认 timeout=0，满队列立即拒绝。反馈控制入口检查返回值并完成失败回执，不自动重试；其他控制 topic 的调用方尚未统一处理拒绝。
 - `get_nowait()` 空时返回 None；`get(timeout)` 等待至有数据或超时。消费者自行轮询，没有同步业务回调。
 - `metrics()` 返回各订阅 QueueStats：队列长度、put/get/drop 次数、最高长度、平均队列延迟。该延迟不是完整硬件闭环时延。
 
-EventBus 是线程安全的进程内 pub/sub，没有网络或跨进程传输功能。RPyC 属于反馈发送器的外部通信层。
+EventBus 是线程安全的进程内 pub/sub，没有网络或跨进程传输功能。RPyC 既用于反馈发送器，也用于默认开启的入站设定值服务；入站业务修改仍走上述 EventBus 命令链。
 
 ## 测量结果载荷
 
@@ -55,9 +55,9 @@ EventBus 是线程安全的进程内 pub/sub，没有网络或跨进程传输功
 
 `MeasurementSpecsChanged(specs, change_id, source, timestamp)`：完整规格列表。覆盖旧快照符合 drop_oldest 语义；不是逐条增量命令。
 
-`FeedbackCommand(action, worker_id, change_id, config, pid_config, config_list, timestamp)`：支持 add / pause / resume / remove / update_pid / update_target / load_batch。字段约束和生命周期见 [反馈规范](FEEDBACK_SPEC.md)。
+`FeedbackCommand` 支持 add / pause / resume / remove / update_pid / update_target / load_batch / set_setpoint。新增 setpoint、expected_pid_revision、request_id 和可选进程内 completion Future。Future 只用于执行回执，不作为 RPyC 返回对象或 JSON 配置字段。FeedbackControl 在同一锁内分配 change_id 并发布，UI、启动加载、文件加载与 RPyC 共用一个实例；FeedbackCommandWorker 是命令 topic 的唯一业务消费者。跳过、失败和成功都完成回执；超时不取消已入队命令。字段约束见 [反馈规范](FEEDBACK_SPEC.md)。
 
-`FeedbackStatusSnapshot` 包含 workers、running_count、total_count 和 timestamp；各 worker 状态包括读数、误差、PID 参数、目标信息、sender_error、stop_reason、frames_skipped。帧分发触发的全量快照限至 10 Hz，控制变更可立即发布。
+`FeedbackStatusSnapshot` 包含 workers、running_count、total_count 和 timestamp；各 worker 状态包括读数、误差、PID 参数、目标信息、sender_error、stop_reason、frames_skipped 和 pid_revision。帧分发触发的全量快照限至 10 Hz，控制变更立即发布。UIBridge 以 Qt 主线程 50 ms 定时器消费状态队列，无采集帧时也更新 UI。
 
 ## 验证与修改规则
 

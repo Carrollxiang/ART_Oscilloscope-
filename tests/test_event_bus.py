@@ -69,3 +69,13 @@ class TestUnsubscribe:
         assert bus.metrics()["frame.fitted"][0].qsize == 1
         bus.unsubscribe("frame.fitted", q)
         assert len(bus.metrics()["frame.fitted"]) == 0
+
+
+def test_publish_reports_nonblocking_admission():
+    bus = EventBus()
+    bus.register_topic("command", maxsize=1, on_drop=DropStrategy.BLOCK)
+    assert bus.publish("command", 1) == 0
+    queue = bus.subscribe("command")
+    assert bus.publish("command", 1) == 1
+    assert bus.publish("command", 2) == 0
+    assert queue.get_nowait() == 1

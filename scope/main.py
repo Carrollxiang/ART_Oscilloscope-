@@ -30,7 +30,10 @@ from scope.runtime import RuntimeMetricsSnapshot
 from scope.ui.ui_bridge import UIBridge
 from scope.runtime.config_worker import ConfigWorker
 from scope.config.settings import ConfigManager
-from scope.io.feedback_command import FeedbackCommand
+from scope.io.feedback_control import FeedbackControl
+from scope.io.feedback_rpyc_server import (
+    FeedbackRpycServer, DEFAULT_RPYC_HOST, DEFAULT_RPYC_PORT,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -52,7 +55,10 @@ class ScopeApp:
       - 每帧触发 _on_frame，同步测量规格并发布数据
     """
 
-    def __init__(self, mock: bool = False):
+    def __init__(
+        self, mock: bool = False, rpyc_enabled: bool = True,
+        rpyc_host: str = DEFAULT_RPYC_HOST, rpyc_port: int = DEFAULT_RPYC_PORT,
+    ):
         self._mock = mock
         self.main_win: MainWindow = None
         self._running = False
@@ -109,6 +115,11 @@ class ScopeApp:
             self._event_bus,
             self.feedback_mgr,
         )
+        self._feedback_control = FeedbackControl(self._event_bus)
+        self._rpyc_server = FeedbackRpycServer(
+            self._feedback_control, self.feedback_mgr, self._async_loop,
+            host=rpyc_host, port=rpyc_port,
+        ) if rpyc_enabled else None
 
         # ConfigWorker — asyncio 消费 config.change
         self._config_worker = ConfigWorker(
@@ -191,13 +202,15 @@ class ScopeApp:
             daemon=True,
             name="async-worker",
         )
+        self._async_thread = async_thread
         async_thread.start()
 
         # 2. 创建主窗口
         self.main_win = MainWindow(
             feedback_manager=self.feedback_mgr,
             async_loop=self._async_loop,
-            event_bus=self._event_bus
+            event_bus=self._event_bus,
+            feedback_control=self._feedback_control,
         )
         # 驱动卡死 → 自动重启 (信号跨线程队列到 Qt 主线程执行)
         self.main_win.app_restart_requested.connect(self._schedule_app_restart)
@@ -238,13 +251,19 @@ class ScopeApp:
         """停止所有子系统"""
         self._running = False
 
+        # 先拒绝网络请求并完成待处理回执，再停止控制消费者和运行线程。
+        if self._rpyc_server is not None:
+            self._rpyc_server.stop()
+        else:
+            self._feedback_control.close()
+        if self._ui_bridge is not None:
+            self._ui_bridge.stop()
+
         # 停止 MeasurementProcessor
         if hasattr(self, '_processor'):
             self._processor.stop()
         if hasattr(self, '_measurement_config_worker'):
             self._measurement_config_worker.stop()
-        if hasattr(self, '_feedback_command_worker'):
-            self._feedback_command_worker.stop()
         if hasattr(self, '_config_worker'):
             self._config_worker.stop()
 
@@ -253,9 +272,25 @@ class ScopeApp:
         self.device.close()
 
         # 停止 asyncio loop
-        self._async_loop.call_soon_threadsafe(self._async_loop.stop)
+        self._async_loop.call_soon_threadsafe(self._stop_async_runtime)
+        if hasattr(self, "_async_thread"):
+            self._async_thread.join(timeout=2.0)
+            if self._async_thread.is_alive():
+                logger.warning("反馈运行线程仍在完成退出")
 
         logger.info("ScopeApp 已停止")
+
+    def _stop_async_runtime(self):
+        async def shutdown():
+            self._feedback_command_worker.stop()
+            await self.feedback_mgr.stop()
+            current = asyncio.current_task()
+            remaining = [t for t in asyncio.all_tasks() if t is not current]
+            for task in remaining:
+                task.cancel()
+            await asyncio.gather(*remaining, return_exceptions=True)
+            self._async_loop.stop()
+        self._async_loop.create_task(shutdown())
 
     def _auto_load_feedback_workers(self):
         """启动时自动加载全部配置（channels + device + measurements + feedback_workers）。
@@ -300,15 +335,7 @@ class ScopeApp:
             if fw:
                 from PyQt6.QtCore import QTimer
                 def _delayed_load():
-                    self._event_bus.publish(
-                        "feedback.worker.command",
-                        FeedbackCommand(
-                            action="load_batch",
-                            worker_id="_auto_",
-                            config_list=fw,
-                            change_id=0,
-                        ),
-                    )
+                    self._feedback_control.submit("load_batch", "_auto_", config_list=fw)
                     logger.info("自动加载 %d 个反馈 Worker", len(fw))
                 # 500ms 延迟确保 MeasurementProcessor 线程已处理多帧
                 QTimer.singleShot(500, _delayed_load)
@@ -536,19 +563,32 @@ class ScopeApp:
         self._async_loop.create_task(self._measurement_config_worker.run())
         self._async_loop.create_task(self._feedback_command_worker.run())
         self._async_loop.create_task(self._metrics_publish_task())
-        self._async_loop.run_forever()
+        if self._rpyc_server is not None:
+            self._async_loop.call_soon(self._rpyc_server.start)
+        try:
+            self._async_loop.run_forever()
+        finally:
+            self._async_loop.close()
 
 
-def main():
-    import sys
-
+def build_argument_parser():
     parser = argparse.ArgumentParser(prog="digital-scope", description="多通道数字示波器")
     parser.add_argument(
         "-m", "--mock",
         action="store_true",
         help="Mock 模式: 使用模拟数据，不连接真实硬件"
     )
-    args = parser.parse_args()
+    parser.add_argument("--no-rpyc", action="store_true", help="关闭默认开启的反馈 RPyC 服务")
+    parser.add_argument("--rpyc-host", default=DEFAULT_RPYC_HOST, help="反馈 RPyC 监听地址")
+    parser.add_argument("--rpyc-port", type=int, default=DEFAULT_RPYC_PORT,
+                        help="反馈 RPyC 监听端口（默认 18864）")
+    return parser
+
+
+def main():
+    import sys
+
+    args = build_argument_parser().parse_args()
 
     if args.mock:
         logger.info("🟡 启动模式: mock — 使用模拟数据，不连接硬件")
@@ -556,7 +596,10 @@ def main():
         logger.info("🟢 启动模式: hardware — 连接 ART 采集卡 (添加 --mock 使用模拟数据)")
 
     app = QApplication(sys.argv)
-    scope_app = ScopeApp(mock=args.mock)
+    scope_app = ScopeApp(
+        mock=args.mock, rpyc_enabled=not args.no_rpyc,
+        rpyc_host=args.rpyc_host, rpyc_port=args.rpyc_port,
+    )
     scope_app.start()
 
     try:

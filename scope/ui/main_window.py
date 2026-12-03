@@ -17,7 +17,7 @@ from PyQt6.QtWidgets import QMainWindow, QVBoxLayout, QMessageBox, QTableWidgetI
 from scope.model import RawFrame
 from scope.runtime import ConfigChange, FittedSnapshot, FeedbackStatusSnapshot
 from scope.io import FeedbackManager
-from scope.io.feedback_command import FeedbackCommand
+from scope.io.feedback_control import FeedbackControl
 from scope.hardware import DeviceConfig
 from .waveform_view import WaveformView
 from .panels.channel_panel import ChannelPanel
@@ -50,12 +50,14 @@ class MainWindow(QMainWindow):
     app_restart_requested = pyqtSignal(str)
 
     def __init__(self, feedback_manager: Optional[FeedbackManager] = None,
-                 async_loop=None, event_bus=None):
+                 async_loop=None, event_bus=None, feedback_control=None):
         super().__init__()
         self._async_loop = async_loop
         self._event_bus = event_bus
         self._config_change_id = 0
-        self._feedback_command_change_id = 0
+        self._feedback_control = feedback_control or (
+            FeedbackControl(event_bus) if event_bus is not None else None
+        )
 
         # ── 加载 UI ──
         uic.loadUi(UI_PATH, self)
@@ -129,7 +131,7 @@ class MainWindow(QMainWindow):
             status_callback=self._update_status_bar,
             async_loop=getattr(self, '_async_loop', None),
             event_bus=self._event_bus,
-            command_id_provider=self._next_feedback_command_id,
+            feedback_control=self._feedback_control,
         )
         self._embed_widget(self.tabFeedback.layout(), self.feedback_panel)
 
@@ -205,23 +207,10 @@ class MainWindow(QMainWindow):
         # ── 反馈配置 → 走 EventBus 控制面 ──
         fw = result.get("feedback_workers")
         if fw is not None and self._event_bus:
-            self._event_bus.publish(
-                "feedback.worker.command",
-                FeedbackCommand(
-                    action="load_batch",
-                    worker_id="_batch_",
-                    config_list=fw,
-                    change_id=self._next_feedback_command_id(),
-                ),
-            )
+            self._feedback_control.submit("load_batch", "_batch_", config_list=fw)
             logger.info("配置加载: 反馈 workers 配置已发布到 feedback.worker.command")
 
         self._update_status_bar()
-
-    def _next_feedback_command_id(self) -> int:
-        """为所有反馈控制入口分配同一条单调递增命令序列。"""
-        self._feedback_command_change_id += 1
-        return self._feedback_command_change_id
 
     def _on_device_config(self, params: dict, config: DeviceConfig):
         """设备面板 → 发布配置变更到 EventBus 控制面。"""

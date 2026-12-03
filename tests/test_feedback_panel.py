@@ -11,7 +11,7 @@ from scope.io.feedback_command_worker import FeedbackCommandWorker
 from scope.io.feedback_manager import FeedbackManager
 from scope.io.feedback_worker import FeedbackConfig
 from scope.runtime import EventBus, PidConfig
-from scope.ui.panels.feedback_panel import FeedbackDialog, FeedbackPanel
+from scope.ui.panels.feedback_panel import FeedbackDialog, FeedbackPanel, PidEditDialog
 
 
 @pytest.fixture(scope="module")
@@ -72,3 +72,35 @@ async def test_add_skips_restored_ids_before_status_refresh(
         await manager.stop_all_workers()
         panel.close()
         panel.deleteLater()
+
+
+async def test_remote_change_refreshes_ui_and_rejects_open_editor(qt_app, monkeypatch):
+    from scope.io.feedback_control import FeedbackControl
+    from PyQt6.QtWidgets import QMessageBox
+
+    bus = EventBus()
+    bus.register_topic("feedback.worker.command", maxsize=32)
+    bus.register_topic("feedback.status", maxsize=2)
+    manager = FeedbackManager(bus)
+    consumer = FeedbackCommandWorker(bus, manager)
+    control = FeedbackControl(bus)
+    panel = FeedbackPanel(event_bus=bus, feedback_manager=manager, feedback_control=control)
+    await manager.add_worker(FeedbackConfig("w1", "m1", PidConfig(preset_value=1)))
+    panel.on_status_update(manager._build_status_snapshot())
+    warning = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warning.append(args))
+
+    def edit_with_remote_update(dialog):
+        manager._workers["w1"].set_setpoint(5)
+        panel.on_status_update(manager._build_status_snapshot())
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(PidEditDialog, "exec", edit_with_remote_update)
+    panel._on_edit_worker("w1")
+    assert warning and consumer._queue.get_nowait() is None
+    assert panel._last_status.workers[0].preset_value == 5
+    assert panel._last_status.workers[0].max_error_ratio == 0
+    assert panel._card_widgets["w1"]._preset_label.text() == "5.0000"
+    await manager.stop_all_workers()
+    panel.close()
+    panel.deleteLater()

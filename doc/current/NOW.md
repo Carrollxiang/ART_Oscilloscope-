@@ -25,6 +25,14 @@ source_commit: c283021c01601d59bee7478596f860049da78ba8
 
 ## 已实现
 
+### 2026-12-03 功能增量：默认开启 RPyC 设定值服务
+
+在上方已提交基线上新增入站反馈控制，默认监听 `0.0.0.0:18864`，支持列出/查询 worker 及修改测量设定值。更新经共享 FeedbackControl → EventBus → FeedbackCommandWorker → Manager/Worker，提供入队失败和业务执行回执。设定值直接切换并关闭该 worker 的相对误差保护；目标变化清空 PID/趋势历史，保持运行状态和暂停原因，旧发送完成不污染新目标趋势。UIBridge 独立转发反馈状态，无采集帧时 UI 仍刷新。原有保存配置能持久化新设定值与保护关闭状态。
+
+2026-12-03 用项目 `.venv\python.exe` 完整离线回归：**319 passed in 9.39s**。测试进程注入审计钩子，以 ImportError 阻止 `artdaq` 导入（覆盖现有缺驱动回退测试），拒绝非 loopback 的 socket bind/connect；使用 `pytest -q --ignore=.pytest_cache -p no:cacheprovider --basetemp=.venv/pytest-rpyc-full-<UUID>`。覆盖真实本机 RPyC、多客户端、非法值、队列满/超时/退出回执、隔离设备与配置的 ScopeApp 启停、无新帧 UI 同步、旧编辑窗口保护、配置保存恢复。服务默认地址/开启状态由构造和参数测试验证，网络集成仅绑定 127.0.0.1 的临时端口。未连接 ART、AD9910、RTMQ 或 DAC，未验证跨主机路由、防火墙或物理闭环。用法见 [RPyC 指南](../guides/FEEDBACK_RPYC.md)，规范见 [反馈](../specs/FEEDBACK_SPEC.md) / [EventBus](../specs/EVENTBUS_SPEC.md)。
+
+本节记录本次 RPyC 功能提交的验证，不改变上方历史基线 commit 和硬件证据。
+
 ### 已提交：新增反馈自动跳过已有 ID
 
 2026-10-05 工作树修改：反馈面板生成新增 `wN` 时跳过状态快照和卡片中已占用的编号，修复加载配置后计数器从零开始导致重复 ID、确认后没有新增卡片的问题。保留递增计数器，连续新增不依赖状态刷新。
@@ -58,7 +66,7 @@ RTMQ 的远端 `set_sideband` 接口与真实服务兼容性、DAC 设备闭环�
 - `device.status` 未注册；设备健康回调仍经 ScopeApp 的 Qt signal 显示。
 - `DevicePanel` 通讯测试在 UI 路径加载 DLL 并操作 ArtDevice，偏离 AGENTS 的硬件调用与阻塞 I/O 规则。
 - `ConfigWorker` 将重配置交给 executor，但没有显式帧边界屏障或配置结果确认协议；不能把旧注释中的“帧边界原子生效”当作已验收。
-- EventBus 的 BLOCK topic 在 `publish()` 中以默认零超时入队；满队列可丢失命令且发布者未收到确认。
+- EventBus 的 BLOCK topic 仍以默认零超时入队；publish 现返回接收队列数，反馈控制入口已处理拒绝及执行回执。其他控制 topic 尚未统一处理满队列失败。
 - 连接池 `min_size` / `idle_timeout` 只有配置定义，没有保底连接/空闲回收实现。
 
 详见 [活跃待办](../status/ACTIVE_TODO.md)。架构见 [ARCHITECTURE](../project/ARCHITECTURE.md)，接口见 [EventBus](../specs/EVENTBUS_SPEC.md) 与 [反馈](../specs/FEEDBACK_SPEC.md)。

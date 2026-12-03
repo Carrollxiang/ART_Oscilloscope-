@@ -21,6 +21,7 @@ source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
 | 首次了解项目 | [根 README](../README.md) → [NOW](current/NOW.md) → [架构](project/ARCHITECTURE.md) |
 | 修改实现 | [AGENTS](../AGENTS.md) → NOW → 对应规范 → 代码与测试 |
 | 配置环境、启动或测试 | [环境与运行指南](guides/ENVIRONMENT.md) |
+| 通过 RPyC 查询或修改反馈测量设定值 | [远程反馈控制指南](guides/FEEDBACK_RPYC.md) → [反馈规范](specs/FEEDBACK_SPEC.md) |
 | 修改事件与线程路由 | [EventBus 规范](specs/EVENTBUS_SPEC.md) → 架构 |
 | 修改 PID、反馈命令或发送器 | [反馈规范](specs/FEEDBACK_SPEC.md) → [待办](status/ACTIVE_TODO.md) |
 | 查看演进与后续方向 | [路线图](status/ROADMAP.md) → 待办 |

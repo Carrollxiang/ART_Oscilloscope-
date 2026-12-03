@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import math
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from numbers import Real
 from typing import Any, Optional
 
 from scope.model.enums import SlotStatus
@@ -22,6 +24,18 @@ logger = logging.getLogger(__name__)
 # 发送失败后的冷却时间: 冷却期内跳过发送, 避免每帧重复尝试
 # 占用 executor 线程 (建连失败最坏 ~18s)。
 RETRY_COOLDOWN_S: float = 5.0
+
+
+def normalize_setpoint(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ValueError("setpoint must be a finite real number")
+    try:
+        value = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise ValueError("setpoint must be a finite real number") from exc
+    if not math.isfinite(value):
+        raise ValueError("setpoint must be a finite real number")
+    return value
 
 
 # ── 目标设备配置 ──────────────────────────────────────────
@@ -113,6 +127,7 @@ class FeedbackWorker:
         self._frames_skipped: int = 0       # 单帧误差保护跳过的帧数
         self._first_send_logged: bool = False
         self._processing: bool = False          # 上一帧发送未完成时跳过本帧
+        self._pid_revision = 0
         self._next_retry_ts: float = 0.0        # 发送失败冷却截止 (monotonic)
         self._stop_reason: str = ""             # 自动暂停原因 (误差趋势变差等)
         self._trend_errors: deque = deque(maxlen=self._config.pid_config.trend_window or 1)
@@ -165,7 +180,34 @@ class FeedbackWorker:
         """运行时更新 PID 参数，重置控制器状态"""
         self._config.pid_config = pid_config
         self._pid = PidController(pid_config)
+        self._pid_revision += 1
         logger.info(f'Worker "{self.worker_id}" PID 参数已更新')
+
+    @property
+    def pid_revision(self) -> int:
+        return self._pid_revision
+
+    def set_setpoint(self, value: float) -> dict:
+        """在运行线程原子更新测量设定值，保持生命周期和 sender。"""
+        value = normalize_setpoint(value)
+        previous = self.pid_config.preset_value
+        target_changed = value != previous
+        changed = target_changed or self.pid_config.max_error_ratio != 0
+        if changed:
+            config = dataclasses.replace(self.pid_config, preset_value=value, max_error_ratio=0.0)
+            self._config.pid_config = config
+            if target_changed:
+                self._pid = PidController(config)
+                self._trend_errors.clear()
+            else:
+                # 同值请求只关闭保护，不重置已有 PID 历史。
+                self._pid.update_config(config, reset_history=False)
+            self._pid_revision += 1
+        self._last_error = None if self._last_value is None else value - self._last_value
+        return {
+            "previous_value": previous, "preset_value": value,
+            "max_error_ratio": 0.0, "status": self.status.value, "changed": changed,
+        }
 
     # ── 生命周期 ───────────────────────────────────────────────
 
@@ -252,6 +294,7 @@ class FeedbackWorker:
             return
 
         self._processing = True
+        pid_revision = self._pid_revision
         try:
             pid_cfg = self._config.pid_config
 
@@ -274,12 +317,12 @@ class FeedbackWorker:
             self._frames_processed += 1
             if delta is not None and self._target:
                 ok = await self._send_to_target(delta)
-                if ok:
+                if ok and pid_revision == self._pid_revision:
                     # ── 功能2: 误差趋势检测 ──
                     # 每 trend_window 次成功反馈检查: |末误差| > |首误差|
                     # (不降反增) → 暂停 worker, 等待手动恢复。
                     self._check_error_trend()
-                else:
+                elif not ok:
                     self._next_retry_ts = time.monotonic() + RETRY_COOLDOWN_S
             elif delta is not None:
                 logger.debug(

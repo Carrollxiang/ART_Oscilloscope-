@@ -4,8 +4,8 @@ UIBridge — 采集线程 → Qt 主线程的桥接层 (v0.4)
 消费 EventBus 中的 frame.raw, frame.fitted, feedback.status 队列，
 通过 pyqtSignal 桥接到 Qt 主线程更新 UI。
 
-UIBridge 自身运行在采集线程（不创建额外线程），
-只做非阻塞 get_nowait() + emit()。
+原始帧与测量结果由采集线程 poll() 非阻塞转发；反馈状态由
+Qt 主线程的 50 ms 定时器独立转发，不依赖新采集帧。
 
 用法:
     bridge = UIBridge(event_bus)
@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from scope.model import RawFrame
 from scope.runtime import EventBus, FittedSnapshot, FeedbackStatusSnapshot
@@ -35,8 +35,8 @@ class UIBridge(QObject):
     """
     采集线程 → Qt 主线程桥接。
 
-    poll() 方法在采集线程中非阻塞调用，检查三个 EventBus 队列，
-    有数据时通过 pyqtSignal 排入 Qt 主线程的事件队列。
+    poll() 在采集线程检查两个帧队列；poll_status() 在 Qt 主线程
+    检查反馈状态队列。只消费总线快照，不读取 runtime worker。
     """
 
     # 原始帧 — 用于主波形渲染
@@ -64,6 +64,11 @@ class UIBridge(QObject):
         self._fitted_errors = 0
         self._status_emitted = 0
         self._status_errors = 0
+        # 控制状态独立于采集触发；无新帧时也必须显示远程设定值。
+        self._status_timer = QTimer(self)
+        self._status_timer.setInterval(50)
+        self._status_timer.timeout.connect(self.poll_status)
+        self._status_timer.start()
 
     @property
     def metrics(self) -> dict:
@@ -78,7 +83,7 @@ class UIBridge(QObject):
 
     def poll(self):
         """
-        非阻塞轮询三个队列，有数据则 emit QSignal。
+        非阻塞轮询两个帧队列，有数据则 emit QSignal。
 
         队列中积压的旧帧直接丢弃，只转发最新一帧 (丢旧留新)，
         避免 Qt 主线程处理不过来时事件队列无限积压导致内存增长。
@@ -90,8 +95,14 @@ class UIBridge(QObject):
                           "_raw_emitted", "_raw_errors", "signal_raw_frame")
         self._poll_latest(self._fitted_queue, self.signal_fitted,
                           "_fitted_emitted", "_fitted_errors", "signal_fitted")
+
+    def poll_status(self):
+        """Qt 主线程消费状态队列，不依赖采集回调。"""
         self._poll_latest(self._status_queue, self.signal_feedback_status,
                           "_status_emitted", "_status_errors", "signal_feedback_status")
+
+    def stop(self):
+        self._status_timer.stop()
 
     def _poll_latest(self, queue, signal, counter_attr: str, error_attr: str, name: str):
         """取队列中最新一项并 emit（丢弃中间积压的旧帧）。"""

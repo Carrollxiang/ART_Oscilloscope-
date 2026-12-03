@@ -129,15 +129,38 @@ class FeedbackManager:
         for worker in workers:
             await worker.stop()
 
-    async def update_worker_pid(self, worker_id: str, pid_config: PidConfig):
+    async def update_worker_pid(
+        self, worker_id: str, pid_config: PidConfig, expected_pid_revision=None,
+    ):
         """更新指定 worker 的 PID 参数"""
         async with self._lock:
             worker = self._workers.get(worker_id)
         if worker:
+            if expected_pid_revision is not None and expected_pid_revision != worker.pid_revision:
+                raise ValueError("PID configuration changed; reopen the editor")
             worker.update_pid_config(pid_config)
             self._publish_status()
         else:
             raise KeyError(f'worker_id "{worker_id}" not found')
+
+    async def set_worker_setpoint(self, worker_id: str, value: float) -> dict:
+        async with self._lock:
+            worker = self._workers.get(worker_id)
+            if worker is None:
+                raise KeyError(f'worker_id "{worker_id}" not found')
+            result = worker.set_setpoint(value)
+            self._publish_status()
+            return result
+
+    def feedback_worker_snapshot(self, worker_id: Optional[str] = None):
+        """仅在运行线程调用，返回无运行对象引用的独立数据。"""
+        workers = dataclasses.asdict(self._build_status_snapshot())["workers"]
+        if worker_id is None:
+            return workers
+        for worker in workers:
+            if worker["worker_id"] == worker_id:
+                return worker
+        raise KeyError(f'worker_id "{worker_id}" not found')
 
     async def update_worker_target(self, worker_id: str, target):
         """更新指定 worker 的目标设备（停止→更新→重建 sender）。
@@ -310,6 +333,7 @@ class FeedbackManager:
                 sender_error=w._sender_error,
                 stop_reason=w.stop_reason,
                 frames_skipped=w.frames_skipped,
+                pid_revision=w.pid_revision,
             ))
         return FeedbackStatusSnapshot(
             workers=worker_statuses,
