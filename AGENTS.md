@@ -65,10 +65,10 @@ Planned status topics:
 
 ## Testing Rules
 
-Use the project conda environment, not the global Python installation:
+Use the project environment interpreter (Windows venv layout under `.venv\Scripts`), not the global Python installation:
 
 ```powershell
-& .\.venv\python.exe -m pytest -q
+& .\.venv\Scripts\python.exe -m pytest -q
 ```
 
 Current test baseline and evidence: [`doc/current/NOW.md`](doc/current/NOW.md).
