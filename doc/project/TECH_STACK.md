@@ -4,10 +4,10 @@ status: active
 scope: project.technology
 authority: supporting
 owner: ART Oscilloscope maintainers
-last_verified: "2026-10-05"
-applies_to: ART Oscilloscope v0.9.1
+last_verified: "2026-12-03"
+applies_to: ART Oscilloscope v0.9.3
 source: project-maintained
-source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
+source_commit: db3750c6f78b99b8196cf2d35dc0842339ed2792
 ---
 
 # 技术栈与代码目录
@@ -16,7 +16,7 @@ source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
 
 | 范围 | 当前使用 | 声明或边界 |
 | --- | --- | --- |
-| Python | 当前 conda 环境 3.10.20 | 项目要求 >=3.10；解释器见 [运行指南](../guides/ENVIRONMENT.md) |
+| Python | 项目 `.venv` 环境 3.10.0（`.venv\Scripts\python.exe`） | 项目要求 >=3.10；解释器见 [运行指南](../guides/ENVIRONMENT.md) |
 | 数值计算 | NumPy | 基础依赖 numpy>=1.24 |
 | UI | PyQt6、pyqtgraph | ui extra；Qt 主线程显示与交互 |
 | 异步运行 | 标准库 asyncio + executor | 独立线程事件循环；qasync 虽声明在 ui extra，但当前主程序未用它驱动 Qt |

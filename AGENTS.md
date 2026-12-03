@@ -73,7 +73,7 @@ Use the project environment interpreter (Windows venv layout under `.venv\Script
 
 Current test baseline and evidence: [`doc/current/NOW.md`](doc/current/NOW.md).
 
-If the local conda cache/temp directories deny access, use the dedicated temporary-directory command in [`doc/guides/ENVIRONMENT.md`](doc/guides/ENVIRONMENT.md).
+If the project environment cache/temp directories deny access, use the dedicated temporary-directory command in [`doc/guides/ENVIRONMENT.md`](doc/guides/ENVIRONMENT.md).
 
 ## Documentation Rules
 

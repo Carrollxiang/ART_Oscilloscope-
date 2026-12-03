@@ -17,13 +17,13 @@ source: project-maintained
 
 ```powershell
 # 正常运行：ART 采集，RPyC 默认开启
-& .\.venv\python.exe -m scope.main
+& .\.venv\Scripts\python.exe -m scope.main
 
 # 指定监听地址和端口
-& .\.venv\python.exe -m scope.main --rpyc-host 192.168.1.100 --rpyc-port 18864
+& .\.venv\Scripts\python.exe -m scope.main --rpyc-host 192.168.1.100 --rpyc-port 18864
 
 # 显式关闭入站 RPyC 服务
-& .\.venv\python.exe -m scope.main --no-rpyc
+& .\.venv\Scripts\python.exe -m scope.main --no-rpyc
 ```
 
 `--mock` 同样默认开启 RPyC；它只替换采集设备，不屏蔽已保存反馈配置的外发网络调用。离线验证使用无目标 worker 和 loopback 地址，具体环境说明见 [运行指南](ENVIRONMENT.md)。
