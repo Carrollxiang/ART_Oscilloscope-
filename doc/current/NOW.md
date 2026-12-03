@@ -25,6 +25,12 @@ source_commit: db3750c6f78b99b8196cf2d35dc0842339ed2792
 
 ## 已实现
 
+### 2026-12-03 工作树修复：AD9910 业务失败回执
+
+Ad9910Sender 现在检查 set_frequency、set_amplitude、adjust_amplitude 的远端布尔结果；服务端返回 False 时返回发送失败、记录拒绝日志，不更新本地最后成功设置值。FeedbackWorker 无需改动，沿用发送失败后的 5 秒冷却，拒绝操作不记录首次成功、不计入成功反馈趋势。
+
+新增 7 项回归覆盖三个入口的成功/拒绝结果、设置缓存保留、连接归还及真实 Sender → Worker 的失败冷却和恢复。先在修复前复现 **4 failed、3 passed**，修复后 sender/worker 专项 **66 passed**；完整离线回归 **326 passed in 11.69s**。本机 `.venv` 实际为 Conda 布局，使用已核实的项目解释器 `.venv\python.exe`（Python 3.10.20），与下方生产机 Windows venv 路径区分。完整回归使用新建 `.venv/pytest-ad9910-<UUID>` 临时目录、关闭 pytest 缓存，并以进程审计钩子阻止 artdaq 导入和非 loopback socket bind/connect。未连接硬件，未产生新的物理闭环验收证据；本节不改变已提交基线和历史验证记录。
+
 ### 2026-12-03 功能增量：默认开启 RPyC 设定值服务
 
 在上方已提交基线上新增入站反馈控制，默认监听 `0.0.0.0:18864`，支持列出/查询 worker 及修改测量设定值。更新经共享 FeedbackControl → EventBus → FeedbackCommandWorker → Manager/Worker，提供入队失败和业务执行回执。设定值直接切换并关闭该 worker 的相对误差保护；目标变化清空 PID/趋势历史，保持运行状态和暂停原因，旧发送完成不污染新目标趋势。UIBridge 独立转发反馈状态，无采集帧时 UI 仍刷新。原有保存配置能持久化新设定值与保护关闭状态。

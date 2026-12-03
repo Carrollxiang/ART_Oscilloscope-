@@ -78,6 +78,8 @@ UI、配置加载和 RPyC 通过共享 FeedbackControl 发布 `feedback.worker.c
 | RtmqTarget | 18861 | [RtmqSender](../../scope/io/rtmq_sender.py)：set_sideband(card_index, sbg_channel, delta)，delta 直接作为目标值；真实服务契约仍需验证 |
 | DACTarget | 18863 | [DACSender](../../scope/io/dac_sender.py)：read() 获取 b_voltage，叠加 delta*scale 并限至 0–5 V，默认 set_ab(0, new_voltage) |
 
+2026-12-03 修正 AD9910 返回值处理：set_frequency、set_amplitude 和 adjust_amplitude 的远端布尔结果均传回 sender 调用方；返回 False 或 RPC 异常视为发送失败，不能仅按调用无异常记录成功。被拒绝的设置不更新本地最后成功频率/幅度。Worker 沿用 5 秒失败冷却，不计入成功反馈趋势；冷却结束后由后续测量帧触发新的反馈计算与发送，不重放旧增量。
+
 DAC 默认调用会同时将 A 通道设为 0 V。sender 的 `use_set_ab=False` 改用 set_b；这是构造参数，不是当前 DACTarget/UI 字段，不能理解为远端失败后自动回退。每次调整重新读取设备电压；读与写不是远端原子事务，并发外部写入仍可能竞争。
 
 反馈面板允许 Kp/Ki/Kd 在 ±10000、DAC scale 在 ±1000 范围输入。负增益或负 scale 可反转反馈方向，二者同时翻转则相互抵消；方向应按实际被控系统确认。

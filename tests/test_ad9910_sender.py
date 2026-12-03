@@ -23,6 +23,9 @@ def make_mock_conn():
     conn.ping.return_value = None
     # 创建 mock service 对象
     service = MagicMock()
+    service.set_frequency.return_value = True
+    service.set_amplitude.return_value = True
+    service.adjust_amplitude.return_value = True
     conn.root.get_ad9910_service.return_value = service
     return conn
 
@@ -209,6 +212,60 @@ class TestAdjustDelta:
         )
         await s.close()
 
+
+# ── 远端结果与 Worker 冷却 ──────────────────────────────────────
+
+@pytest.mark.parametrize("method,value,cache", [
+    ("set_frequency", 100e6, "_last_freq"),
+    ("set_amplitude", 0.2, "_last_amp"),
+    ("adjust_delta", 0.01, None),
+])
+@pytest.mark.parametrize("remote_result", [True, False])
+async def test_remote_result_is_respected(sender, method, value, cache, remote_result):
+    service = sender._mock_conn.root.get_ad9910_service()
+    remote_method = "adjust_amplitude" if method == "adjust_delta" else method
+    getattr(service, remote_method).return_value = remote_result
+    if cache:
+        setattr(sender, cache, 0.1)
+
+    assert await getattr(sender, method)(value) is remote_result
+    if cache:
+        assert getattr(sender, cache) == (value if remote_result else 0.1)
+    # Both successful and rejected calls release the connection.
+    assert not sender._pool._in_use
+
+
+async def test_remote_rejection_triggers_worker_cooldown(sender, monkeypatch):
+    from scope.io.feedback_worker import Ad9910Target, FeedbackConfig, FeedbackWorker
+    from scope.runtime.pid_controller import PidConfig
+
+    service = sender._mock_conn.root.get_ad9910_service()
+    service.adjust_amplitude.return_value = False
+    worker = FeedbackWorker(FeedbackConfig(
+        worker_id="rejected", measurement_key="m1",
+        pid_config=PidConfig(preset_value=3.3, kp=0.1, max_error_ratio=0,
+                             trend_window=2),
+        target=Ad9910Target(ip=sender.ip, device_id=sender.device_id),
+    ))
+    monkeypatch.setattr(worker, "_create_sender", lambda: sender)
+    monkeypatch.setattr("scope.io.feedback_worker.time.monotonic", lambda: 100.0)
+    await worker.start()
+    try:
+        await worker.process(3.0)
+        assert worker._next_retry_ts == 105.0
+        assert not worker._first_send_logged
+        assert not worker._trend_errors
+        await worker.process(3.1)
+        service.adjust_amplitude.assert_called_once()
+
+        service.adjust_amplitude.return_value = True
+        monkeypatch.setattr("scope.io.feedback_worker.time.monotonic", lambda: 106.0)
+        await worker.process(3.0)
+        assert service.adjust_amplitude.call_count == 2
+        assert worker._first_send_logged
+        assert len(worker._trend_errors) == 1
+    finally:
+        await worker.stop()
 
 # ── close ─────────────────────────────────────────────────────
 

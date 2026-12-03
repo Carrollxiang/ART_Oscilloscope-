@@ -115,7 +115,8 @@ class Ad9910Sender:
         try:
             conn = await self._pool.acquire()
             try:
-                await self._call_remote(conn, "set_frequency", freq_hz)
+                if not await self._call_remote(conn, "set_frequency", freq_hz):
+                    return False
                 self._last_freq = freq_hz
                 logger.debug("AD9910 %s:%d 频率已设为 %.2f Hz",
                              self._ip, self._port, freq_hz)
@@ -142,7 +143,8 @@ class Ad9910Sender:
         try:
             conn = await self._pool.acquire()
             try:
-                await self._call_remote(conn, "set_amplitude", amplitude)
+                if not await self._call_remote(conn, "set_amplitude", amplitude):
+                    return False
                 self._last_amp = amplitude
                 logger.debug("AD9910 %s:%d 幅度已设为 %.4f",
                              self._ip, self._port, amplitude)
@@ -188,7 +190,8 @@ class Ad9910Sender:
         try:
             conn = await self._pool.acquire()
             try:
-                await self._call_remote(conn, "adjust_amplitude", delta)
+                if not await self._call_remote(conn, "adjust_amplitude", delta):
+                    return False
                 logger.debug(
                     "AD9910 %s:%d delta=%+.6f 已发",
                     self._ip, self._port, delta,
@@ -205,7 +208,7 @@ class Ad9910Sender:
 
     # ── 远程调用 ────────────────────────────────────────────────
 
-    async def _call_remote(self, conn: rpyc.Connection, method: str, value: float):
+    async def _call_remote(self, conn: rpyc.Connection, method: str, value: float) -> bool:
         """
         通过 rpyc 远程调用 AD9910 设备的 API。
 
@@ -214,11 +217,18 @@ class Ad9910Sender:
           → AD9910RPyCService → exposed_set_frequency / exposed_set_amplitude
 
         客户端先获取 service 代理对象，再调用目标方法。
+        返回服务端的成功标志；业务拒绝不能按 RPC 无异常视为成功。
         """
         loop = asyncio.get_running_loop()
 
         def _call():
             service = conn.root.get_ad9910_service()
-            getattr(service, method)(self._device_id, self._profile, value)
+            return bool(getattr(service, method)(self._device_id, self._profile, value))
 
-        await loop.run_in_executor(None, _call)
+        ok = await loop.run_in_executor(None, _call)
+        if not ok:
+            logger.warning(
+                "AD9910 %s:%d %s 被服务端拒绝 device=%s profile=%d value=%s",
+                self._ip, self._port, method, self._device_id, self._profile, value,
+            )
+        return ok
