@@ -15,10 +15,6 @@ def bus():
 
 
 class TestSubscribe:
-    def test_subscribe_returns_queue(self, bus):
-        q = bus.subscribe("frame.fitted")
-        assert q is not None
-        assert q.maxsize == 2
 
     def test_subscribe_unknown_topic_raises(self, bus):
         with pytest.raises(KeyError):
@@ -27,26 +23,28 @@ class TestSubscribe:
     def test_two_subscribers_get_independent_queues(self, bus):
         q1 = bus.subscribe("frame.fitted")
         q2 = bus.subscribe("frame.fitted")
-        bus.publish("frame.fitted", object())
-        assert q1.get_nowait() is not None
-        assert q2.get_nowait() is not None
+        assert q1 is not q2 and q1.maxsize == q2.maxsize == 2
+        item = object()
+        bus.publish("frame.fitted", item)
+        assert q1.get_nowait() is item
+        assert q2.get_nowait() is item
 
 
 class TestUnsubscribe:
-    def test_unsubscribe_removes_queue(self, bus):
-        q = bus.subscribe("frame.fitted")
-        bus.unsubscribe("frame.fitted", q)
-        # 退订后 publish 不再写入该队列: 队列应保持为空
-        bus.publish("frame.fitted", object())
-        assert q.get_nowait() is None
 
     def test_unsubscribe_keeps_other_subscribers(self, bus):
         q1 = bus.subscribe("frame.fitted")
         q2 = bus.subscribe("frame.fitted")
+        bus.publish("frame.fitted", "before")
+        assert [m.qsize for m in bus.metrics()["frame.fitted"]] == [1, 1]
+        assert q1.get_nowait() == q2.get_nowait() == "before"
         bus.unsubscribe("frame.fitted", q1)
-        bus.publish("frame.fitted", object())
+        bus.publish("frame.fitted", "after")
         assert q1.get_nowait() is None
-        assert q2.get_nowait() is not None
+        assert q2.get_nowait() == "after"
+        assert len(bus.metrics()["frame.fitted"]) == 1
+        bus.unsubscribe("frame.fitted", q2)
+        assert bus.metrics()["frame.fitted"] == []
 
     def test_unsubscribe_unknown_queue_is_safe(self, bus):
         q1 = bus.subscribe("frame.fitted")
@@ -55,20 +53,12 @@ class TestUnsubscribe:
         import types
         fake = types.SimpleNamespace()
         bus.unsubscribe("frame.fitted", fake)
+        bus.unsubscribe("no.such.topic", None)
         bus.publish("frame.fitted", object())
         assert q1.get_nowait() is not None
         assert other.get_nowait() is not None
 
-    def test_unsubscribe_unknown_topic_is_safe(self, bus):
-        bus.unsubscribe("no.such.topic", None)
         # 未抛异常即通过
-
-    def test_metrics_reflect_unsubscribe(self, bus):
-        q = bus.subscribe("frame.fitted")
-        bus.publish("frame.fitted", object())
-        assert bus.metrics()["frame.fitted"][0].qsize == 1
-        bus.unsubscribe("frame.fitted", q)
-        assert len(bus.metrics()["frame.fitted"]) == 0
 
 
 def test_publish_reports_nonblocking_admission():

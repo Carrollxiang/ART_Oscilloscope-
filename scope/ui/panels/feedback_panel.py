@@ -307,6 +307,8 @@ class WorkerCard(QFrame):
         frames_text = f"帧: {data.get('frames_processed', 0)}"
         if skipped:
             frames_text += f" (跳过 {skipped})"
+        if coalesced := data.get("frames_coalesced", 0):
+            frames_text += f" (合并 {coalesced})"
         self._frames_label.setText(frames_text)
 
         # 自动暂停原因 (误差趋势变差等)
@@ -776,6 +778,7 @@ class FeedbackPanel(QWidget):
             FeedbackControl(event_bus) if event_bus is not None else None
         )
         self._pending_commands = []
+        self.last_manual_request_id = None
         self._command_timer = QTimer(self)
         self._command_timer.timeout.connect(self._poll_command_results)
         self._command_timer.start(100)
@@ -784,6 +787,14 @@ class FeedbackPanel(QWidget):
         self._last_status: Optional[FeedbackStatusSnapshot] = None
 
         self._setup_ui()
+
+    def load_batch(self, configs, source: str, measurement_revision: int):
+        """跟踪批量恢复的执行回执，版本冲突或队列拒绝时与手动命令一样提示。"""
+        command = self._feedback_control.submit(
+            "load_batch", source, config_list=configs,
+            expected_measurement_revision=measurement_revision,
+        )
+        self._pending_commands.append(command)
 
     def _poll_command_results(self):
         commands, self._pending_commands = self._pending_commands, []
@@ -930,6 +941,8 @@ class FeedbackPanel(QWidget):
                 "errors_std": ws.errors_std,
                 "errors_count": ws.errors_count,
                 "frames_processed": ws.frames_processed,
+                "frames_skipped": ws.frames_skipped,
+                "frames_coalesced": ws.frames_coalesced,
                 "kp": ws.kp,
                 "ki": ws.ki,
                 "kd": ws.kd,
@@ -937,6 +950,7 @@ class FeedbackPanel(QWidget):
                 "chain_type": ws.chain_type,
                 "target_info": ws.target_info,
                 "sender_error": ws.sender_error,
+                "stop_reason": ws.stop_reason,
             }
 
             if wid in self._card_widgets:
@@ -1036,6 +1050,7 @@ class FeedbackPanel(QWidget):
             action, worker_id, config=config, pid_config=pid_config,
             expected_pid_revision=expected_pid_revision,
         )
+        self.last_manual_request_id = command.request_id
         self._pending_commands.append(command)
 
     # ── 状态查询 ───────────────────────────────────────────────

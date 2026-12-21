@@ -19,7 +19,7 @@ import logging
 from typing import Optional
 
 import numpy as np
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QEvent
 from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -30,10 +30,15 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QPushButton,
     QScrollArea,
-    QWidget,
+    QSizePolicy,
+    QWidget, QCheckBox, QMessageBox,
 )
 
-from scope.runtime import FittedSnapshot, MeasurementSpec, MeasurementSpecsChanged
+from ..waveform_view import CHANNEL_COLORS
+
+from scope.runtime import (
+    FittedSnapshot, MeasurementControl, MeasurementResult, MeasurementSpec, MeasurementSpecsChanged,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +87,8 @@ class MeasurementRow(QFrame):
     # 名称变更信号
     name_changed = pyqtSignal(int)  # row_id
     config_changed = pyqtSignal(int)  # row_id
+    selected = pyqtSignal(str, bool)
+    edit_changed = pyqtSignal(str)
 
     def __init__(self, parent=None,
                  name: str = "",
@@ -114,12 +121,15 @@ class MeasurementRow(QFrame):
                 margin: 1px 0px;
                 background: #FFFFFF;
             }
+            MeasurementRow[selected="true"] { border: 2px solid #337AB7; }
             MeasurementRow:hover {
                 border-color: #999999;
             }
         """)
 
-        layout = QHBoxLayout(self)
+        outer = QVBoxLayout(self)
+        layout = QHBoxLayout()
+        outer.addLayout(layout)
         layout.setContentsMargins(8, 4, 8, 4)
         layout.setSpacing(8)
 
@@ -130,7 +140,7 @@ class MeasurementRow(QFrame):
             "QLineEdit { background: #F5F5F5; color: #111; border: 1px solid #999;"
             " border-radius: 3px; padding: 2px 4px; }"
         )
-        self.name_edit.setFixedWidth(240)
+        self.name_edit.setFixedWidth(160)
         self.name_edit.textChanged.connect(lambda: self.name_changed.emit(self._row_id))
         layout.addWidget(self.name_edit)
 
@@ -222,34 +232,105 @@ class MeasurementRow(QFrame):
 
         # 删除
         if on_remove:
-            btn = QPushButton("✕")
+            btn = QPushButton("×")
+            btn.setToolTip(f"移除测量项 {self.stable_tag}")
+            btn.setAccessibleName(btn.toolTip())
             btn.setFixedSize(22, 22)
             btn.setStyleSheet(
-                "QPushButton { color: #FF4444; border: none; }"
+                "QPushButton { color: #C33; font-size: 16px; border: none; }"
                 "QPushButton:hover { background: #FFCCCC; }"
             )
             btn.clicked.connect(lambda: self._on_remove(self))
             layout.addWidget(btn)
 
+        tools = QHBoxLayout()
+        outer.addLayout(tools)
+        self.locate_button = QPushButton("定位波形")
+        self.locate_button.setFixedWidth(85)
+        self.locate_button.clicked.connect(lambda: self.selected.emit(self.stable_tag, True))
+        tools.addWidget(self.locate_button)
+        self.edit_button = QCheckBox("编辑窗口")
+        self.edit_button.toggled.connect(self._set_window_edit)
+        tools.addWidget(self.edit_button)
+        self.plateau_check = QCheckBox("平台保护（仅告警）")
+        tools.addWidget(self.plateau_check)
+        self.plateau_abs = NoWheelDoubleSpinBox()
+        self.plateau_abs.setFixedWidth(135)
+        self.plateau_abs.setDecimals(4)
+        self.plateau_abs.setRange(0, 100000)
+        self.plateau_abs.setValue(0.01)
+        self.plateau_abs.setPrefix("绝对 ")
+        self.plateau_abs.setSuffix(" V")
+        tools.addWidget(self.plateau_abs)
+        self.plateau_rel = NoWheelDoubleSpinBox()
+        self.plateau_rel.setFixedWidth(135)
+        self.plateau_rel.setRange(0, 100000)
+        self.plateau_rel.setValue(5)
+        self.plateau_rel.setPrefix("相对 ")
+        self.plateau_rel.setSuffix(" %")
+        tools.addWidget(self.plateau_rel)
+        self.quality_label = QLabel("")
+        self.quality_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.quality_label.setMinimumWidth(0)
+        self.quality_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        tools.addWidget(self.quality_label, stretch=1)
+        self.plateau_check.toggled.connect(self._emit_config_changed)
+        self.plateau_abs.editingFinished.connect(self._emit_config_changed)
+        self.plateau_rel.editingFinished.connect(self._emit_config_changed)
+        self.start_spin.setEnabled(False)
+        self.end_spin.setEnabled(False)
+
         self.channel_combo.currentIndexChanged.connect(self._emit_config_changed)
         self.meas_combo.currentIndexChanged.connect(self._emit_config_changed)
         self.meas_combo.currentIndexChanged.connect(self._update_value_unit)
         self.meas_combo.currentIndexChanged.connect(self._apply_meas_mode)
-        self.start_spin.valueChanged.connect(self._emit_config_changed)
-        self.end_spin.valueChanged.connect(self._emit_config_changed)
+        self.start_spin.editingFinished.connect(self._emit_config_changed)
+        self.end_spin.editingFinished.connect(self._emit_config_changed)
         self.ratio_num_combo.currentIndexChanged.connect(self._emit_config_changed)
         self.ratio_den_combo.currentIndexChanged.connect(self._emit_config_changed)
 
         self._apply_meas_mode()
+        self._update_channel_color()
         self._update_value_unit()
+        for child in self.findChildren(QWidget):
+            child.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.MouseButtonPress:
+            self.selected.emit(self.stable_tag, False)
+        return super().eventFilter(watched, event)
+
+    def mousePressEvent(self, event):
+        self.selected.emit(self.stable_tag, False)
+        super().mousePressEvent(event)
+
+    def _set_window_edit(self, enabled):
+        self.start_spin.setEnabled(enabled)
+        self.end_spin.setEnabled(enabled)
+        self.selected.emit(self.stable_tag, False)
+        self.edit_changed.emit(self.stable_tag)
+
+    def mouseDoubleClickEvent(self, event):
+        self.selected.emit(self.stable_tag, True)
+        super().mouseDoubleClickEvent(event)
 
     def _emit_config_changed(self, *args):
+        self._update_channel_color()
         self.config_changed.emit(self._row_id)
+
+    def _update_channel_color(self):
+        color = CHANNEL_COLORS[self.get_channel_index() % len(CHANNEL_COLORS)].name()
+        self.channel_combo.setStyleSheet(_COMBO_STYLE +
+            f"NoWheelComboBox {{ border-left: 6px solid {color}; }}")
 
     def _apply_meas_mode(self):
         """切换标量/比值模式: 比值时禁用通道与时间窗, 显示分子/分母。"""
         is_ratio = self.get_meas_key() == RATIO_MEAS_KEY
         # 比值行没有"自身通道"概念: 禁用并隐藏, 避免与分子/分母的源通道混淆
+        self.edit_button.setVisible(not is_ratio)
+        self.locate_button.setVisible(not is_ratio)
+        for control in (self.plateau_check, self.plateau_abs, self.plateau_rel):
+            control.setVisible(self.get_meas_key() == "Mean")
         self.channel_combo.setEnabled(not is_ratio)
         self.channel_combo.setVisible(not is_ratio)
         self.start_spin.setVisible(not is_ratio)
@@ -437,21 +518,33 @@ class MeasurementPanel:
         parent_widget: QWidget,
         event_bus=None,
         initial_measurements: list[dict] | None = None,
+        measurement_control: MeasurementControl | None = None,
     ):
         self._parent = parent_widget
         self._rows: list[MeasurementRow] = []
-        self._event_bus = event_bus
+        self._control = measurement_control or (
+            MeasurementControl(event_bus) if event_bus is not None else None
+        )
         self._name_change_callback = None
-        self._spec_change_id = 0
+        self.on_visual_changed = None
+        self.on_selection = None
+        self.selected_tag = None
+        self._warning_dialog = None
+        self._warning_times = {}
+
+        self._pending_change: MeasurementSpecsChanged | None = None
+        self.latest_change: MeasurementSpecsChanged | None = None
         self._suspend_spec_publish = False
         self._setup_ui()
 
         if initial_measurements:
             self.set_config(initial_measurements)
         else:
-            self.add_row(name="CH1_vpp", channel="CH1", meas_key="Vpp", end_time=500)
-            self.add_row(name="CH1_mean", channel="CH1", meas_key="Mean", end_time=500)
-            self.add_row(name="CH2_vpp", channel="CH2", meas_key="Vpp", end_time=500)
+            self.set_config([
+                {"name": "CH1_vpp", "channel": 0, "feature": "Vpp"},
+                {"name": "CH1_mean", "channel": 0, "feature": "Mean"},
+                {"name": "CH2_vpp", "channel": 1, "feature": "Vpp"},
+            ])
 
     def set_name_change_callback(self, callback):
         """设置名称变更回调（用于通知 FeedbackPanel 刷新）"""
@@ -476,7 +569,7 @@ class MeasurementPanel:
         layout.addWidget(title)
 
         # 滚动区
-        scroll = QScrollArea()
+        scroll = self._scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setStyleSheet("QScrollArea { border: none; }")
@@ -493,7 +586,7 @@ class MeasurementPanel:
         header_layout.setContentsMargins(8, 2, 8, 2)
         header_layout.setSpacing(8)
         cols = [
-            ("名称", 240),
+            ("名称", 160),
             ("通道", 65),
             ("测量", 120),
             ("起始", 90),
@@ -522,12 +615,23 @@ class MeasurementPanel:
         # 按钮
         btn_add = QPushButton("+ 添加测量")
         btn_add.setStyleSheet(
-            "QPushButton { color: #00CC00; border: 1px solid #336633; "
+            "QPushButton { color: #246A33; border: 1px solid #336633; "
             "padding: 4px; }"
             "QPushButton:hover { background: #D0F0D0; }"
         )
         btn_add.clicked.connect(self._on_add)
-        layout.addWidget(btn_add)
+        actions = QHBoxLayout()
+        actions.addWidget(btn_add)
+        self.command_status = QLabel()
+        self.command_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.command_status.setMinimumWidth(0)
+        self.command_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        actions.addWidget(self.command_status, stretch=1)
+        self.retry_button = QPushButton("重新提交")
+        self.retry_button.clicked.connect(lambda: self._publish_specs_changed())
+        self.retry_button.hide()
+        actions.addWidget(self.retry_button)
+        layout.addLayout(actions)
 
     def add_row(self, name: str = "", channel: str = "CH1",
                 meas_key: str = "Vpp",
@@ -545,15 +649,19 @@ class MeasurementPanel:
             numerator_tag=numerator_tag,
             denominator_tag=denominator_tag,
         )
+        row.selected.connect(self.select_measurement)
+        row.edit_changed.connect(lambda _: self._visual_changed())
         row.name_changed.connect(self._on_row_name_changed)
         row.config_changed.connect(self._on_row_config_changed)
         self._rows.append(row)
         self._container_layout.insertWidget(
             self._container_layout.count() - 1, row
         )
-        self._refresh_ratio_candidates()
-        if publish and not self._suspend_spec_publish:
-            self._publish_specs_changed()
+        if not self._suspend_spec_publish:
+            self._refresh_ratio_candidates()
+            if publish:
+                self._publish_specs_changed()
+        self._visual_changed()
         return row
 
     def _refresh_ratio_candidates(self):
@@ -570,6 +678,7 @@ class MeasurementPanel:
     def _on_row_name_changed(self, row_id: int):
         """行名称变更 → 刷新比值候选显示名 → 通知回调"""
         self._refresh_ratio_candidates()
+        self._visual_changed()
         if self._name_change_callback:
             self._name_change_callback()
 
@@ -577,6 +686,7 @@ class MeasurementPanel:
         """行配置变更 → 刷新比值候选 → 发布完整测量规格快照"""
         self._refresh_ratio_candidates()
         self._publish_specs_changed()
+        self._visual_changed()
 
     def _on_add(self):
         self.add_row()
@@ -587,12 +697,13 @@ class MeasurementPanel:
             self._rows.remove(row)
             self._container_layout.removeWidget(row)
             row.deleteLater()
+            self._visual_changed()
 
-            self._refresh_ratio_candidates()
-            if self._event_bus:
-                self._event_bus.publish("measurement.remove", tag)
             if not self._suspend_spec_publish:
-                self._publish_specs_changed()
+                self._refresh_ratio_candidates()
+                # 文件可能包含重复 tag。去掉重复行时该 tag 仍存在，提交整体修正。
+                remains = any(item.stable_tag == tag for item in self._rows)
+                self._publish_specs_changed(removed_tag="" if remains else tag)
 
     def get_measurement_specs(self) -> list[dict]:
         """返回测量规格列表，供 MeasurementProcessor 使用"""
@@ -607,6 +718,10 @@ class MeasurementPanel:
                 "end_ms": row.get_end_time(),
                 "numerator_tag": row.get_numerator_tag(),
                 "denominator_tag": row.get_denominator_tag(),
+                "plateau_check": row.plateau_check.isChecked(),
+                "plateau_abs_v": row.plateau_abs.value(),
+                "plateau_rel": row.plateau_rel.value() / 100,
+
             }
             for row in self._rows
         ]
@@ -618,7 +733,14 @@ class MeasurementPanel:
     def update_from_fitted(self, snap: FittedSnapshot):
         """用 FittedSnapshot 更新所有行的显示值 (无效项显示原因)。"""
         get_invalid = getattr(snap, "get_invalid", None)
+        self.show_plateau_warnings(snap)
         for row in self._rows:
+            q = snap.plateau_quality.get(row.stable_tag)
+            row.quality_label.setText(
+                (f"峰峰值 {q.vpp:.4g} / 允许 {q.limit:.4g} V · "
+                 + ("超限（反馈继续）" if q.exceeded else "平稳性通过")) if q else "")
+            row.quality_label.setToolTip(row.quality_label.text())
+            row.quality_label.setStyleSheet("color: #B35400;" if q and q.exceeded else "")
             value = snap.get(row.stable_tag)
             reason = get_invalid(row.stable_tag) if get_invalid else None
             if value is None and reason:
@@ -626,24 +748,95 @@ class MeasurementPanel:
             else:
                 row.set_value(value)
 
+    def matches_applied_snapshot(self, snap):
+        if snap is None:
+            return False
+        change = self.latest_change
+        if change is None:
+            return True
+        if not change.completion.done():
+            return False
+        result = change.completion.result()
+        return bool(result.ok and result.status and result.status.revision == snap.measurement_revision)
+
+    def _visual_changed(self):
+        if self.on_visual_changed and not self._suspend_spec_publish:
+            self.on_visual_changed()
+
+    def select_measurement(self, tag, locate=False):
+        self.selected_tag = tag
+        for row in self._rows:
+            row.setProperty("selected", row.stable_tag == tag)
+            row.style().unpolish(row)
+            row.style().polish(row)
+            if row.stable_tag != tag and row.edit_button.isChecked():
+                row.edit_button.blockSignals(True)
+                row.edit_button.setChecked(False)
+                row.edit_button.blockSignals(False)
+                row.start_spin.setEnabled(False)
+                row.end_spin.setEnabled(False)
+            row.setFrameShadow(QFrame.Shadow.Sunken if row.stable_tag == tag else QFrame.Shadow.Raised)
+            if row.stable_tag == tag:
+                self._scroll.ensureWidgetVisible(row)
+        if self.on_selection:
+            self.on_selection(tag, locate)
+
+    def apply_window(self, tag, start_ms, end_ms):
+        row = next((r for r in self._rows if r.stable_tag == tag), None)
+        if row is None or not row.edit_button.isChecked() or end_ms <= start_ms:
+            return
+        for spin, value in ((row.start_spin, start_ms), (row.end_spin, end_ms)):
+            spin.setValue(value)
+        self._on_row_config_changed(row.row_id)
+
+    def show_plateau_warnings(self, snap):
+        import time
+        messages = []
+        for row in self._rows:
+            q = snap.plateau_quality.get(row.stable_tag)
+            if q is None or not q.exceeded:
+                continue
+            now = time.monotonic()
+            if now - self._warning_times.get(row.stable_tag, -float("inf")) < 30:
+                continue
+            self._warning_times[row.stable_tag] = now
+            messages.append(f"{row.get_channel()} · {row.get_name()} [{q.start_ms:g}, {q.end_ms:g}) ms: "
+                            f"均值 {q.mean:.4g} V，峰峰值 {q.vpp:.4g} V > {q.limit:.4g} V")
+        if messages:
+            text = "平台波动超限，反馈继续运行。请核对窗口位置。\n" + "\n".join(messages)
+            if self._warning_dialog is None:
+                dialog = QMessageBox(self._parent)
+                dialog.setWindowTitle("平台平稳性告警")
+                dialog.setIcon(QMessageBox.Icon.Warning)
+                dialog.setTextFormat(Qt.TextFormat.PlainText)
+                dialog.setModal(False)
+                dialog.finished.connect(self._warning_closed)
+                self._warning_dialog = dialog
+            self._warning_dialog.setText(text)
+            self._warning_dialog.show()
+
+    def _warning_closed(self, *_):
+        self._warning_dialog.deleteLater()
+        self._warning_dialog = None
+
     def get_subscriptions(self) -> list[dict]:
         """返回订阅信息, 供 FeedbackPanel 使用"""
         return self.get_measurement_specs()
 
     def clear_all(self):
-        for row in list(self._rows):
-            self._on_remove(row)
+        self.set_config([])
 
     def set_config(self, config: list[dict]):
         """恢复测量配置（清空重建）"""
         self._suspend_spec_publish = True
         try:
-            self.clear_all()
+            for row in list(self._rows):
+                self._on_remove(row)
 
             for item in config:
                 # 兼容新旧格式：新格式有"name"字段，旧格式用"tag"作为显示名
                 display_name = item.get("name") or item.get("tag", "")
-                self.add_row(
+                row = self.add_row(
                     name=display_name,
                     channel=f"CH{item.get('channel', 0) + 1}",
                     meas_key=item.get("feature", "Vpp"),
@@ -654,10 +847,15 @@ class MeasurementPanel:
                     denominator_tag=item.get("denominator_tag", ""),
                     publish=False,
                 )
+                row.plateau_check.setChecked(item.get("plateau_check", False))
+                row.plateau_abs.setValue(item.get("plateau_abs_v", 0.01))
+                row.plateau_rel.setValue(item.get("plateau_rel", 0.05) * 100)
         finally:
             self._suspend_spec_publish = False
 
+        self._refresh_ratio_candidates()
         self._publish_specs_changed()
+        self._visual_changed()
 
     @staticmethod
     def _runtime_spec_from_item(item: dict) -> MeasurementSpec | None:
@@ -676,6 +874,9 @@ class MeasurementPanel:
                 end_ms=item["end_ms"],
                 numerator_tag=item.get("numerator_tag", ""),
                 denominator_tag=item.get("denominator_tag", ""),
+                plateau_check=item.get("plateau_check", False),
+                plateau_abs_v=item.get("plateau_abs_v", 0.01),
+                plateau_rel=item.get("plateau_rel", 0.05),
             )
         except Exception as e:
             logger.warning(
@@ -686,22 +887,51 @@ class MeasurementPanel:
             )
             return None
 
-    def _publish_specs_changed(self):
-        """发布完整 MeasurementSpec 快照到控制面。"""
-        if not self._event_bus or self._suspend_spec_publish:
+    def _publish_specs_changed(self, *, removed_tag: str = ""):
+        """只保留最新草稿的等待句柄。早期请求的回执不能覆盖后续编辑。"""
+        if self._control is None or self._suspend_spec_publish:
             return
 
-        specs = [
-            spec
-            for item in self.get_measurement_specs()
-            if (spec := self._runtime_spec_from_item(item)) is not None
-        ]
+        specs, skipped = [], []
+        for item in self.get_measurement_specs():
+            spec = self._runtime_spec_from_item(item)
+            if spec is None:
+                skipped.append(item["tag"])
+            else:
+                specs.append(spec)
 
-        self._spec_change_id += 1
-        self._event_bus.publish(
-            "measurement.specs.changed",
-            MeasurementSpecsChanged(
-                specs=specs,
-                change_id=self._spec_change_id,
-            ),
-        )
+        change = self._control.submit(specs, removed_tag=removed_tag, skipped_tags=skipped)
+        self.latest_change = self._pending_change = change
+        self.retry_button.hide()
+        self.command_status.setText(f"测量 #{change.change_id} 等待应用")
+        self.command_status.setToolTip("")
+        self.command_status.setStyleSheet("color: #888;")
+        self.poll_result()
+
+    def poll_result(self):
+        """Qt 定时器兜底，结果广播队列溢出时仍能确认自己的最新请求。"""
+        change = self._pending_change
+        if change and change.completion.done():
+            self.show_result(change.completion.result())
+
+    def show_result(self, result: MeasurementResult):
+        if not self._pending_change or result.request_id != self._pending_change.request_id:
+            return
+        self._pending_change = None
+        version = f" · v{result.status.revision}" if result.status else ""
+        detail = f"测量 #{result.change_id}{version}  {result.message}"
+        self.command_status.setText(detail)
+        if result.ok and result.skipped_tags:
+            detail += "\n未参与计算的草稿 " + "、".join(result.skipped_tags)
+        self.command_status.setToolTip(detail)
+        color = "#298539" if result.ok else "#C33"
+        if result.ok and result.skipped_tags:
+            color = "#B57900"
+        self.command_status.setStyleSheet(f"color: {color};")
+        self.retry_button.setVisible(not result.ok and result.outcome != "shutdown")
+
+    def clear_changed_values(self, unchanged: set[str]):
+        for row in self._rows:
+            if row.stable_tag not in unchanged:
+                row.set_value(None)
+                row.quality_label.clear()

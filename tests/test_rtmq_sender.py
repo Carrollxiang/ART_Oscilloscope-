@@ -52,11 +52,7 @@ class TestSenderInit:
         assert sender.port == 18861
         assert sender.card_index == 0
         assert sender.sbg_channel == 1
-
-    def test_init_acquires_pool(self):
-        s = RtmqSender("10.0.0.1", 18861)
-        assert ("10.0.0.1", 18861) in ConnectionPoolManager._pools
-        asyncio.run(s.close())
+        assert ConnectionPoolManager._pools[(sender.ip, sender.port)] is sender._pool
 
 
 class TestAdjustDelta:

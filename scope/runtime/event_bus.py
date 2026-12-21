@@ -64,7 +64,9 @@ class BoundedQueue(Generic[T]):
         maxsize: int = 1,
         on_drop: DropStrategy = DropStrategy.DROP_OLDEST,
         name: str = "",
+        on_publish: Optional[Callable[[T], None]] = None,
     ):
+        self._on_publish = on_publish
         self._maxsize = max(maxsize, 1)
         self._on_drop = on_drop
         self._name = name
@@ -98,6 +100,10 @@ class BoundedQueue(Generic[T]):
     def maxsize(self) -> int:
         return self._maxsize
 
+    @property
+    def drop_strategy(self) -> DropStrategy:
+        return self._on_drop
+
     def set_drop_callback(self, cb: Callable[[T], None]):
         """设置丢弃回调 (用于日志/指标上报)。"""
         self._on_drop_callback = cb
@@ -114,6 +120,9 @@ class BoundedQueue(Generic[T]):
         import time
         t0 = time.monotonic()
 
+        # 可选的订阅侧锁存器先保存保护信息，正常数据仍受原有容量和淘汰策略限制。
+        if self._on_publish is not None:
+            self._on_publish(item)
         with self._lock:
             self._stats.total_puts += 1
 
@@ -127,19 +136,14 @@ class BoundedQueue(Generic[T]):
 
             # 队列满 → 按策略处理
             if self._on_drop == DropStrategy.DROP_OLDEST:
-                old_item, _ = self._deque.popleft()
-                self._stats.total_drops += 1
-                if self._on_drop_callback:
-                    self._on_drop_callback(old_item)
+                dropped, _ = self._deque.popleft()
                 self._deque.append((item, t0))
                 self._not_empty.notify()
-                return True
+                accepted = True
 
             elif self._on_drop == DropStrategy.DROP_NEWEST:
-                self._stats.total_drops += 1
-                if self._on_drop_callback:
-                    self._on_drop_callback(item)
-                return False
+                dropped = item
+                accepted = False
 
             elif self._on_drop == DropStrategy.BLOCK:
                 deadline = time.monotonic() + timeout
@@ -153,7 +157,14 @@ class BoundedQueue(Generic[T]):
                 self._not_empty.notify()
                 return True
 
-        return False
+            else:
+                return False
+            self._stats.total_drops += 1
+
+        # 先完成替换再通知，允许回调查询队列、完成 Future 或发布回执。
+        if self._on_drop_callback:
+            self._on_drop_callback(dropped)
+        return accepted
 
     # ── 读取 ───────────────────────────────────────────────────
 
@@ -284,10 +295,11 @@ class EventBus:
                 )
                 self._topics[topic] = []
 
-    def subscribe(self, topic: str) -> BoundedQueue:
+    def subscribe(self, topic: str, *, on_publish: Optional[Callable] = None) -> BoundedQueue:
         """
         订阅一个 topic。
         返回一个独立的新 BoundedQueue，调用方自行轮询。
+        on_publish 在发布线程入队前同步执行，仅供有界状态锁存，禁止 I/O 或操作 worker。
 
         Raises:
             KeyError: topic 未注册
@@ -298,7 +310,10 @@ class EventBus:
                     f'topic "{topic}" 未注册, 请先调用 register_topic()'
                 )
             cfg = self._topic_configs[topic]
-            q = BoundedQueue(maxsize=cfg.maxsize, on_drop=cfg.on_drop, name=f"{topic}-sub#{len(self._topics[topic])}")
+            q = BoundedQueue(
+                maxsize=cfg.maxsize, on_drop=cfg.on_drop, on_publish=on_publish,
+                name=f"{topic}-sub#{len(self._topics[topic])}",
+            )
             self._topics[topic].append((q, cfg))
             return q
 
@@ -317,12 +332,13 @@ class EventBus:
                 (q, cfg) for q, cfg in subscribers if q is not queue
             ]
 
-    def publish(self, topic: str, item: Any) -> int:
+    def publish(self, topic: str, item: Any, *, confirm: Optional[BoundedQueue] = None) -> int:
         """
         向 topic 的所有 subscriber 队列写入数据。
 
         线程安全。满队列时按各队列自身策略处理。
         单个队列的丢弃不影响其他队列。返回成功接收的订阅队列数；
+        指定 confirm 时仍广播，但只统计目标队列，避免旁听者掩盖控制队列已满。
         这只确认入队，不确认业务执行，也不提供多订阅者事务。
         """
         with self._lock:
@@ -332,7 +348,11 @@ class EventBus:
             # 在锁外依次写入 (put 内部有自己的锁)
             queues = [q for q, _ in subscribers]
 
-        return sum(q.put(item) for q in queues)
+        accepted = 0
+        for queue in queues:
+            if queue.put(item) and (confirm is None or queue is confirm):
+                accepted += 1
+        return accepted
 
     @property
     def topics(self) -> list[str]:

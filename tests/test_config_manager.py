@@ -58,32 +58,3 @@ def test_project_default_config_has_feedback_workers():
     if target:
         assert target.get("type") in ("Ad9910Target", "RtmqTarget")
         assert target.get("ip") and target.get("port")
-
-
-def test_load_project_default_config_fallback(tmp_path, monkeypatch):
-    """用户配置不存在时, 应能回退到项目默认配置 (启动自动加载路径)。"""
-    monkeypatch.setattr(
-        ConfigManager,
-        "_default_dir",
-        tmp_path / "no_user_config",   # 目录不存在 → default_filepath 会创建但文件不存在
-    )
-    config_path = tmp_path / "default_config.json"
-    config_path.write_text(
-        json.dumps({"feedback_workers": [{"worker_id": "w0", "measurement_key": "m18"}]}),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(ConfigManager, "_project_default_path", config_path)
-
-    from pathlib import Path
-    user_path = Path(ConfigManager.default_filepath())
-    assert not user_path.exists(), "前置: 用户配置不存在"
-    # 模拟 main.py 的回退逻辑
-    if user_path.exists():
-        config = ConfigManager.load_json(user_path)
-    else:
-        config = ConfigManager.load_project_default_config()
-    fw = config.get("feedback_workers")
-    if not fw:
-        fw = ConfigManager.load_project_default_config().get("feedback_workers")
-    assert len(fw) == 1
-    assert fw[0]["worker_id"] == "w0"

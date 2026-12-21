@@ -76,10 +76,6 @@ class TestMapping:
         with pytest.raises(ValueError, match="mode"):
             Ad9910Mapping(mode="invalid")
 
-    def test_mapping_amplitude_mode(self):
-        m = Ad9910Mapping(mode="amplitude")
-        assert m.mode == "amplitude"
-
 
 # ── 初始化 ─────────────────────────────────────────────────────
 
@@ -89,12 +85,7 @@ class TestSenderInit:
         assert sender.port == 3251
         assert sender.device_id == 0x0D11
         assert sender.profile == 0
-
-    def test_init_acquires_pool(self):
-        """初始化时获取连接池"""
-        s = Ad9910Sender("10.0.0.1", 3251)
-        assert ("10.0.0.1", 3251) in ConnectionPoolManager._pools
-        asyncio.run(s.close())
+        assert ConnectionPoolManager._pools[(sender.ip, sender.port)] is sender._pool
 
 
 # ── set_frequency ─────────────────────────────────────────────

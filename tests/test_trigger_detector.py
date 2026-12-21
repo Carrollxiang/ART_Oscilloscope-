@@ -90,8 +90,13 @@ class TestTriggerDetector:
         assert det.collecting            # 已触发, 收集中
         det.reset()
         assert not det.collecting
-        assert det.frames == 0           # reset 不保留已产帧计数? 计数保留由调用方看
-        assert det.frames >= 0
+        assert det.frames == 0
+        trig_after_reset = np.zeros(2100)
+        trig_after_reset[20:] = 1.0
+        frames = det.feed(make_stream(16, trig_after_reset, base=7.0))
+        assert len(frames) == 1
+        assert np.all(frames[0][0] == 7.0)  # 旧的半帧不得混入新帧
+        assert det.frames == 1
 
     def test_invalid_args(self):
         with pytest.raises(ValueError):

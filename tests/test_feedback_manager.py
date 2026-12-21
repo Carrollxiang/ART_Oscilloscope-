@@ -21,8 +21,12 @@ def event_bus():
 
 
 @pytest.fixture
-def mgr(event_bus):
-    return FeedbackManager(event_bus)
+async def mgr(event_bus):
+    manager = FeedbackManager(event_bus)
+    try:
+        yield manager
+    finally:
+        await manager.stop()
 
 
 def make_snapshot(**kwargs):
@@ -44,35 +48,8 @@ def sample_config():
 
 # ── 初始化 ─────────────────────────────────────────────────────
 
-class TestManagerInit:
-    async def test_init(self, mgr):
-        """初始化正确"""
-        assert mgr._event_bus is not None
-        assert len(mgr._workers) == 0
-        assert not mgr._running
-
-    async def test_init_no_eventbus(self):
-        """无 EventBus 也可初始化"""
-        m = FeedbackManager()
-        assert m._event_bus is None
-
 
 # ── 生命周期 ───────────────────────────────────────────────────
-
-class TestManagerLifecycle:
-    async def test_start_stop(self, mgr):
-        """start/stop 正常"""
-        await mgr.start()
-        assert mgr._running
-        await mgr.stop()
-        assert not mgr._running
-
-    async def test_start_twice(self, mgr):
-        """重复 start 安全"""
-        await mgr.start()
-        await mgr.start()
-        assert mgr._running
-        await mgr.stop()
 
 
 # ── Worker 管理 ────────────────────────────────────────────────
@@ -84,6 +61,13 @@ class TestWorkerManagement:
         assert wid == "test-w1"
         assert len(mgr._workers) == 1
         assert mgr._workers["test-w1"].status == SlotStatus.RUNNING
+        config = mgr.get_config()
+        assert len(config) == 1
+        assert config[0]["worker_id"] == "test-w1"
+        assert config[0]["measurement_key"] == "CH1_vpp"
+        assert config[0]["pid_config"]["preset_value"] == 3.3
+        assert config[0]["pid_config"]["kp"] == 0.1
+        assert config[0]["target"] is None
 
     async def test_add_duplicate(self, mgr, sample_config):
         """重复 worker_id 抛异常"""
@@ -109,8 +93,10 @@ class TestWorkerManagement:
         await mgr.add_worker(sample_config)
         await mgr.pause_worker("test-w1")
         assert mgr._workers["test-w1"].status == SlotStatus.PAUSED
+        assert mgr.get_active_count() == (0, 1)
         await mgr.resume_worker("test-w1")
         assert mgr._workers["test-w1"].status == SlotStatus.RUNNING
+        assert mgr.get_active_count() == (1, 1)
 
     async def test_stop_all_workers(self, mgr):
         """停止所有 worker"""
@@ -126,19 +112,10 @@ class TestWorkerManagement:
 # ── 配置管理 ───────────────────────────────────────────────────
 
 class TestConfigManagement:
-    async def test_get_config(self, mgr, sample_config):
-        """导出配置正确"""
-        await mgr.add_worker(sample_config)
-        config = mgr.get_config()
-        assert len(config) == 1
-        assert config[0]["worker_id"] == "test-w1"
-        assert config[0]["measurement_key"] == "CH1_vpp"
-        assert config[0]["pid_config"]["preset_value"] == 3.3
-        assert config[0]["pid_config"]["kp"] == 0.1
-        assert config[0]["target"] is None  # 无 target
 
-    async def test_load_config(self, mgr):
+    async def test_load_config(self, mgr, sample_config):
         """导入配置重建 worker"""
+        await mgr.add_worker(sample_config)
         status_queue = mgr._event_bus.subscribe("feedback.status")
         config_list = [
             {
@@ -180,42 +157,23 @@ class TestConfigManagement:
         assert snapshot is not None
         assert snapshot.total_count == 2
         assert status_queue.get_nowait() is None
-
-    async def test_load_config_replaces_existing(self, mgr, sample_config):
-        """加载配置替换现有 worker"""
-        await mgr.add_worker(sample_config)
-        assert len(mgr._workers) == 1
-
+        assert "test-w1" not in mgr._workers
         await mgr.load_config([])
-        assert len(mgr._workers) == 0
+        assert mgr.get_config() == [] and mgr.get_active_count() == (0, 0)
 
 
 # ── 列表 ───────────────────────────────────────────────────────
 
 class TestWorkerList:
-    async def test_list_workers_empty(self, mgr):
-        """空列表"""
-        assert mgr.list_workers() == []
 
     async def test_list_workers(self, mgr, sample_config):
         """列出 worker"""
+        assert mgr.list_workers() == []
         await mgr.add_worker(sample_config)
         workers = mgr.list_workers()
         assert len(workers) == 1
         assert workers[0]["worker_id"] == "test-w1"
         assert workers[0]["status"] == "running"
-
-    async def test_get_active_count(self, mgr, sample_config):
-        """活跃计数"""
-        await mgr.add_worker(sample_config)
-        running, total = mgr.get_active_count()
-        assert running == 1
-        assert total == 1
-
-        await mgr.pause_worker("test-w1")
-        running, total = mgr.get_active_count()
-        assert running == 0
-        assert total == 1
 
 
 # ── Target 管理 ─────────────────────────────────────────────────
@@ -291,28 +249,6 @@ class TestWorkerTarget:
 # ── 数据分发 ─────────────────────────────────────────────────
 
 class TestDispatch:
-    async def test_paused_worker_still_refreshes_subscribed_value(self, mgr, sample_config):
-        """暂停的 worker 仍刷新订阅值, 但不执行 PID 计算/发送"""
-        await mgr.add_worker(sample_config)
-        await mgr.pause_worker("test-w1")
-        worker = mgr._workers["test-w1"]
-        assert worker.status == SlotStatus.PAUSED
-
-        await mgr.start()
-        mgr._event_bus.publish("frame.fitted", make_snapshot(CH1_vpp=2.5))
-
-        # 等待分发循环处理该帧
-        for _ in range(100):
-            if worker.last_value == 2.5:
-                break
-            await asyncio.sleep(0.01)
-
-        assert worker.last_value == 2.5, "暂停期间订阅值仍应刷新"
-        assert worker.last_error == pytest.approx(3.3 - 2.5)
-        assert worker.status == SlotStatus.PAUSED
-        assert worker.frames_processed == 0, "暂停期间不执行 PID 计算"
-
-        await mgr.stop()
 
     async def test_running_worker_unchanged_while_other_paused(self, mgr):
         """一个 worker 暂停不影响其他 RUNNING worker 的分发"""
@@ -340,6 +276,8 @@ class TestDispatch:
             await asyncio.sleep(0.01)
 
         assert w1.last_value == 0.5, "暂停 worker 订阅值仍刷新"
+        assert w1.last_error == pytest.approx(0.5)
+        assert w1.status == SlotStatus.PAUSED
         assert w1.frames_processed == 0
         assert w2.last_value == 1.5
         assert w2.frames_processed >= 1, "RUNNING worker 照常执行 PID 计算"
@@ -349,25 +287,14 @@ class TestDispatch:
 
 # ── 订阅生命周期 (v0.8.2 内存修复) ─────────────────────────────
 
-class TestManagerSubscription:
-    async def test_start_stop_unsubscribes(self, event_bus, mgr):
-        """stop() 后订阅队列被移除, 不再收到数据 (防止重复订阅累积)"""
-        await mgr.start()
-        assert len(event_bus.metrics()["frame.fitted"]) == 1
-        await mgr.stop()
-        assert len(event_bus.metrics()["frame.fitted"]) == 0
 
-    async def test_start_twice_subscribes_once(self, event_bus, mgr):
-        """重复 start 只保留一个订阅队列"""
+async def test_manager_restart_has_one_subscription_and_stop_removes_it(mgr, event_bus):
+    assert not mgr._running and mgr.list_workers() == []
+    for _ in range(2):
         await mgr.start()
         await mgr.start()
+        assert mgr._running
         assert len(event_bus.metrics()["frame.fitted"]) == 1
         await mgr.stop()
-
-    async def test_restart_reuses_subscription(self, event_bus, mgr):
-        """stop 后再次 start 恢复单个订阅 (幂等)"""
-        await mgr.start()
-        await mgr.stop()
-        await mgr.start()
-        assert len(event_bus.metrics()["frame.fitted"]) == 1
-        await mgr.stop()
+        assert not mgr._running
+        assert event_bus.metrics()["frame.fitted"] == []

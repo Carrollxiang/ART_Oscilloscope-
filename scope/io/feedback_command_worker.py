@@ -11,6 +11,7 @@ from typing import Optional
 from scope.runtime import EventBus
 from .feedback_command import FeedbackCommand
 from .feedback_manager import FeedbackManager
+from .feedback_control import FeedbackControl
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,7 @@ class FeedbackCommandWorker:
 
     def __init__(self, event_bus: EventBus, feedback_manager: FeedbackManager):
         self._queue = event_bus.subscribe("feedback.worker.command")
+        self.control = FeedbackControl(event_bus, self._queue)
         self._feedback_manager = feedback_manager
         self._running = False
         self._last_change_id: Optional[int] = None
@@ -105,7 +107,10 @@ class FeedbackCommandWorker:
             elif command.action == "load_batch":
                 if command.config_list is None:
                     raise ValueError("load_batch requires config_list")
-                await self._feedback_manager.load_config(command.config_list)
+                await self._feedback_manager.load_config(
+                    command.config_list,
+                    expected_measurement_revision=command.expected_measurement_revision,
+                )
             else:
                 raise ValueError(f"unknown feedback command: {command.action}")
         except Exception as exc:
@@ -116,7 +121,7 @@ class FeedbackCommandWorker:
                 command.worker_id,
             )
             error = ("worker_not_found" if isinstance(exc, KeyError) else
-                     "invalid_value" if isinstance(exc, (ValueError, TypeError)) else
+                     "invalid_value" if isinstance(exc, (ValueError, TypeError, OverflowError)) else
                      "execution_failed")
             command.complete({"ok": False, "error": error, "message": str(exc)})
             return
@@ -134,6 +139,7 @@ class FeedbackCommandWorker:
     def stop(self):
         """停止 Worker。"""
         self._running = False
+        self.control.close()
         for command in self._queue.dequeue_all():
             command.complete({"ok": False, "error": "service_stopping"})
         logger.info(

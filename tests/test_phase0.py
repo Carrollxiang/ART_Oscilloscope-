@@ -5,7 +5,7 @@ Phase 0 验证测试: RawFrame + 模拟器
 包括事件驱动模式和预生成数据功能。
 """
 
-import time
+import threading
 import numpy as np
 import pytest
 
@@ -62,26 +62,6 @@ def test_raw_frame_validation():
 
 # ── SimulatorDevice Tests ─────────────────────────────────────--
 
-def test_simulator_basic():
-    """基本功能测试"""
-    device = SimulatorDevice()
-    config = DeviceConfig(
-        sample_rate=100_000,
-        record_length=5000,
-        channels_enabled=[0, 1],
-    )
-    
-    assert device.open()
-    device.configure(config)
-    device.start_acquisition()
-    
-    chunk = device.read_chunk()
-    assert chunk.shape == (2, 5000)
-    assert chunk.dtype == np.float32
-    
-    device.stop_acquisition()
-    device.close()
-
 
 def test_simulator_make_raw_frame():
     """验证 make_raw_frame 输出"""
@@ -99,24 +79,9 @@ def test_simulator_make_raw_frame():
     assert frame.n_channels == len(config.channels_enabled)
     assert frame.n_samples == config.record_length
     assert frame.sample_rate == config.sample_rate
-    
-    device.stop_acquisition()
-    device.close()
-
-
-def test_simulator_waveform_shapes():
-    """验证不同波形的生成结果"""
-    device = SimulatorDevice()
-    config = DeviceConfig(sample_rate=100_000, record_length=1000)
-    device.open()
-    device.configure(config)
-    device.start_acquisition()
-    
-    # 正弦波: amplitude=2.0 → 范围应在 ±1.0V
-    chunk = device.read_chunk()
-    ch0 = chunk[0]
-    assert -1.1 < ch0.min() < -0.9
-    assert 0.9 < ch0.max() < 1.1
+    assert chunk.dtype == np.float32
+    assert -1.1 < chunk[0].min() < -0.9
+    assert 0.9 < chunk[0].max() < 1.1
     
     device.stop_acquisition()
     device.close()
@@ -157,19 +122,6 @@ def test_simulator_ping():
 
 
 # ── MeasurementSpec Tests ──────────────────────────────────────
-
-def test_measurement_spec_creation():
-    """验证 MeasurementSpec 创建"""
-    spec = MeasurementSpec(
-        tag="CH1_power",
-        channel=0,
-        start_ms=10.0,
-        end_ms=100.0,
-        feature="Vpp",
-    )
-    assert spec.tag == "CH1_power"
-    assert spec.channel == 0
-    assert spec.feature == "Vpp"
 
 
 def test_measurement_spec_validation():
@@ -221,34 +173,6 @@ def test_fitted_snapshot_flat_dict():
 
 # ── SimulatorDevice Event-Driven Tests ───────────────────────────
 
-def test_simulator_event_driven():
-    """验证事件驱动模式"""
-    device = SimulatorDevice()
-    config = DeviceConfig(
-        sample_rate=100_000,
-        record_length=1000,
-        channels_enabled=[0, 1],
-    )
-    device.open()
-    device.configure(config)
-    
-    received = []
-    def callback(chunk):
-        received.append(chunk.copy())
-    
-    device.set_data_callback(callback)
-    device.start_acquisition()
-    
-    # 等待接收几帧
-    time.sleep(0.3)
-    
-    device.stop_acquisition()
-    device.close()
-    
-    assert len(received) >= 2, f"Expected >= 2 frames, got {len(received)}"
-    assert received[0].shape == (2, 1000)
-    assert received[0].dtype == np.float32
-
 
 def test_simulator_pregenerated_frames():
     """验证预生成帧功能"""
@@ -270,47 +194,34 @@ def test_simulator_pregenerated_frames():
     assert np.allclose(frames[0], frames[10]), "Frame 0 should equal frame 10"
     
     # 验证帧 0 != 帧 1 (不同帧有变化)
-    assert not np.allclose(frames[0], frames[1]), "Frame 0 should differ from frame 1"
+    assert np.max(np.abs(frames[0] - frames[1])) > 0.01, "Frames should have variation"
 
 
-def test_simulator_frame_variation():
-    """验证预生成帧有变化（不是完全相同）"""
+def test_simulator_callbacks_restart_and_threads_are_joined():
     device = SimulatorDevice()
-    config = DeviceConfig(sample_rate=100_000, record_length=1000)
     device.open()
-    device.configure(config)
-    device.start_acquisition()
-    
-    frames = [device.read_chunk() for _ in range(10)]
-    
-    device.stop_acquisition()
-    device.close()
-    
-    # 至少应该有两帧不完全相同（预生成时有参数变化）
-    # 帧 0 和 帧 1 应该有差异（相位、频率或幅度）
-    diff = np.abs(frames[0] - frames[1])
-    assert np.max(diff) > 0.01, "Frames should have variation"
+    device.configure(DeviceConfig(sample_rate=100_000, record_length=1000, channels_enabled=[0, 1]))
+    received, sessions = [], []
+    ready = threading.Event()
 
+    def callback(chunk):
+        received.append(chunk.copy())
+        ready.set()
 
-def test_simulator_thread_cleanup():
-    """验证线程正确清理"""
-    device = SimulatorDevice()
-    config = DeviceConfig(sample_rate=50_000, record_length=100)
-    device.open()
-    device.configure(config)
-    
-    received = []
-    device.set_data_callback(lambda chunk: received.append(chunk))
-    
-    device.start_acquisition()
-    time.sleep(0.2)
-    device.stop_acquisition()
-    
-    # 再次启动
-    device.start_acquisition()
-    time.sleep(0.2)
-    device.stop_acquisition()
-    
-    device.close()
-    
-    assert len(received) >= 2
+    device.set_data_callback(callback)
+    try:
+        for _ in range(2):
+            ready.clear()
+            before = len(received)
+            device.start_acquisition()
+            thread = device._trigger_thread
+            sessions.append(thread)
+            assert ready.wait(2), "each session must deliver a callback"
+            device.stop_acquisition()
+            assert not thread.is_alive()
+            assert len(received) > before
+            assert received[-1].shape == (2, 1000)
+            assert received[-1].dtype == np.float32
+        assert sessions[0] is not sessions[1]
+    finally:
+        device.close()

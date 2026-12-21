@@ -1,31 +1,50 @@
-"""
-ConfigChange — 硬件配置变更指令 (v0.4)
-
-走控制面（config.change topic），替代 UI 线程直接调用硬件接口。
-ConfigWorker 消费此指令，在帧边界原子生效。
-"""
+"""设备命令与终态回执。入队、启动成功和收到首帧是不同的事件。"""
 
 from __future__ import annotations
 
 import time
+import uuid
+from concurrent.futures import Future, InvalidStateError
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from scope.hardware.device import DeviceConfig
+from .device_status import DeviceStatus
+
+if TYPE_CHECKING:
+    from scope.hardware.device import DeviceConfig
 
 
-@dataclass
-class ConfigChange:
-    """硬件配置变更指令（走控制面 config.change topic）。"""
-
-    device_config: DeviceConfig
-    """新的 DeviceConfig（sample_rate / record_length / channels / 电压量程）。"""
-
-    art_params: dict[str, Any]
-    """ART 参数全量（device_name / ai_channels / trigger_source / ...）。"""
-
+@dataclass(frozen=True)
+class ConfigResult:
     change_id: int
-    """单调递增 ID，用于去重（防止同一配置重复应用）。"""
+    request_id: str
+    action: str
+    outcome: str
+    message: str
+    status: DeviceStatus | None
 
+    @property
+    def ok(self) -> bool:
+        return self.outcome in ("applied", "test_passed")
+
+
+@dataclass(frozen=True)
+class ConfigChange:
+    device_config: DeviceConfig
+    art_params: dict[str, Any]
+    change_id: int
     timestamp: float = field(default_factory=time.monotonic)
-    """指令创建时间。"""
+    action: str = "apply"
+    request_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    completion: Future[ConfigResult] = field(default_factory=Future, repr=False, compare=False)
+
+    def result(self, outcome: str, message: str, status: DeviceStatus | None) -> ConfigResult:
+        return ConfigResult(self.change_id, self.request_id, self.action, outcome, message, status)
+
+    def complete(self, result: ConfigResult) -> bool:
+        """同一对象被重复投递时只完成一次。"""
+        try:
+            self.completion.set_result(result)
+            return True
+        except InvalidStateError:
+            return False

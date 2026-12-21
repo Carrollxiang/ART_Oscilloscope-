@@ -61,9 +61,6 @@ def sender():
 
 
 class TestDACMapping:
-    def test_default_range(self):
-        m = DACMapping()
-        assert (m.min_volt, m.max_volt) == DEFAULT_VOLT_RANGE
 
     def test_clamp_volt(self):
         m = DACMapping()
@@ -93,11 +90,7 @@ class TestSenderInit:
         assert (sender.mapping.min_volt, sender.mapping.max_volt) == DEFAULT_VOLT_RANGE
         assert sender.use_set_ab is True
         assert sender.last_volt is None
-
-    def test_init_acquires_pool(self):
-        s = DACSender("10.0.0.1", 18863)
-        assert ("10.0.0.1", 18863) in ConnectionPoolManager._pools
-        asyncio.run(s.close())
+        assert ConnectionPoolManager._pools[(sender.ip, sender.port)] is sender._pool
 
 
 class TestReadVoltage:

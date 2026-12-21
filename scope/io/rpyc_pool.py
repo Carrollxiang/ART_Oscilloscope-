@@ -11,10 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import socket
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Optional
 
 import rpyc
@@ -111,119 +110,84 @@ class RpycConnectionPool:
             raise
 
     async def release(self, conn: rpyc.Connection):
-        """归还连接（asyncio 友好）。不做健康检查，死连接由 acquire 检测。"""
-        conn_id = id(conn)
-        with self._lock:
-            if conn_id not in self._in_use:
-                logger.warning("release() called on unknown connection: %s", conn)
+        """在用连接由持有者归还，关闭池时不抢占正在执行的 RPC。"""
+        with self._cond:
+            if id(conn) not in self._in_use:
+                logger.warning("release() called on unknown connection: %s", id(conn))
                 return
-            self._in_use.discard(conn_id)
-            if self._closed:
-                self._discard_unlocked(conn)
-            else:
+            self._in_use.remove(id(conn))
+            if not self._closed:
                 self._available.append(conn)
                 self._total_released += 1
                 self._cond.notify()
+                return
+        await asyncio.to_thread(self._close_connection, conn)
+
+    @staticmethod
+    def _close_connection(conn):
+        try:
+            conn.close()
+        except Exception:
+            logger.debug("关闭 RPyC 连接失败", exc_info=True)
 
     async def close(self):
-        """关闭池中所有连接。"""
-        with self._lock:
+        with self._cond:
             self._closed = True
-            all_conns = self._available[:] + [
-                conn for conn in self._available  # 避免引用问题
-            ]
-            self._available.clear()
-            self._in_use.clear()
+            available, self._available = self._available, []
             self._cond.notify_all()
-
-        # 在锁外关闭连接（I/O 操作）
-        for conn in all_conns:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-    # ── 同步内部方法 ───────────────────────────────────────────
+        if available:
+            await asyncio.gather(*(asyncio.to_thread(self._close_connection, c) for c in available))
 
     def _acquire_sync(self) -> rpyc.Connection:
-        """同步获取连接（在 executor 中运行）。"""
+        """锁内预留容量，锁外建连、ping 和关闭，避免阻塞其他 worker 的归还。"""
         deadline = time.monotonic() + self._config.acquire_timeout
-
         while True:
-            # ── 阶段 1: 锁内取空闲连接 / 判断是否需要建连 ──
             with self._cond:
-                # 1. 尝试取空闲连接 (ping 健康检查)
-                while self._available:
-                    conn = self._available.pop()
-                    try:
-                        conn.ping()
-                    except Exception:
-                        self._discard_unlocked(conn)
-                        continue
-                    self._in_use.add(id(conn))
-                    self._total_acquired += 1
-                    return conn
-
                 if self._closed:
                     raise RuntimeError("连接池已关闭")
-
-                # 2. 池满或在建连接已达上限 → 等待归还/建连完成
-                if len(self._in_use) + self._creating >= self._config.max_size:
+                if self._available:
+                    conn = self._available.pop()
+                elif len(self._in_use) + self._creating < self._config.max_size:
+                    conn = None
+                else:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise TimeoutError(
-                            f"连接池已满 ({self._config.max_size}), "
-                            f"超时 {self._config.acquire_timeout}s: "
-                            f"{self._ip}:{self._port}"
-                        )
+                        raise TimeoutError(f"连接池已满: {self._ip}:{self._port}")
                     self._cond.wait(remaining)
                     continue
+                self._creating += 1  # 包括正在健康检查的连接
 
-                # 3. 预留建连槽位后释放锁, 锁外建连。
-                #    rpyc.connect 最坏 ~18s (3s × 6 次退避重试), 持锁执行会
-                #    阻塞 release/close; 且建连后的日志若访问池属性
-                #    (如 size) 会因 threading.Lock 不可重入而自死锁。
-                self._creating += 1
-
-            # ── 阶段 2: 锁外建连 ──
+            reuse = conn is not None
             try:
-                conn = self._create_connection()
-            except BaseException:
+                if reuse:
+                    conn.ping()
+                else:
+                    conn = self._create_connection()
+            except BaseException as exc:
                 with self._cond:
                     self._creating -= 1
                     self._cond.notify_all()
+                    if reuse:
+                        self._total_discarded += 1
+                if reuse:
+                    self._close_connection(conn)
+                    if isinstance(exc, Exception):
+                        continue
                 raise
 
-            # ── 阶段 3: 回锁登记 ──
             with self._cond:
                 self._creating -= 1
-                if self._closed:
-                    # 建连期间池被关闭 → 丢弃新连接
-                    self._cond.notify_all()
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
-                    raise RuntimeError("连接池已关闭")
-                self._in_use.add(id(conn))
-                self._total_acquired += 1
                 self._cond.notify_all()
-                return conn
+                if not self._closed:
+                    self._in_use.add(id(conn))
+                    self._total_acquired += 1
+                    return conn
+            self._close_connection(conn)
+            raise RuntimeError("连接池已关闭")
 
     def _create_connection(self) -> rpyc.Connection:
-        """创建新 rpyc 连接（含 TCP connect 超时）。
-
-        rpyc.connect() 默认不设置 socket connect 超时，
-        OS 层面可能阻塞 20+ 秒（Windows）。这里通过
-        socket.setdefaulttimeout 临时设置 connect 超时。
-
-        默认注入 allow_public_attrs / allow_pickle / allow_all_attrs，
-        与 AD9910 / RTMQ 服务端 exposed_ 之外属性访问兼容；
-        PoolConfig.rpyc_config 可覆盖单项。
-        """
+        """连接级超时，不修改进程共享的 socket 默认值。"""
         timeout = self._config.connect_timeout
-        saved = socket.getdefaulttimeout()
-        socket.setdefaulttimeout(timeout)
         try:
             rpyc_cfg: dict = {
                 "sync_request_timeout": timeout,
@@ -233,11 +197,12 @@ class RpycConnectionPool:
             }
             if self._rpyc_config_override:
                 rpyc_cfg.update(self._rpyc_config_override)
-            conn = rpyc.connect(
-                self._ip,
-                self._port,
-                config=rpyc_cfg,
-            )
+            stream = rpyc.SocketStream.connect(self._ip, self._port, timeout=timeout)
+            try:
+                conn = rpyc.connect_stream(stream, config=rpyc_cfg)
+            except BaseException:
+                stream.close()
+                raise
             self._total_created += 1
             # 注意: 此处不能访问需要持锁的属性 (如 size), 否则在
             # _acquire_sync 持锁调用的路径上会触发不可重入锁自死锁。
@@ -255,16 +220,6 @@ class RpycConnectionPool:
         except OSError as e:
             logger.error("连接失败 %s:%d: %s", self._ip, self._port, e)
             raise
-        finally:
-            socket.setdefaulttimeout(saved)
-
-    def _discard_unlocked(self, conn: rpyc.Connection):
-        """丢弃死连接（调用方需持有 _lock）。"""
-        self._total_discarded += 1
-        try:
-            conn.close()
-        except Exception:
-            pass
 
 
 class ConnectionPoolManager:

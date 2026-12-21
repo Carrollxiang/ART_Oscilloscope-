@@ -5,7 +5,7 @@ RpycConnectionPool 单元测试
 """
 
 import asyncio
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -37,36 +37,16 @@ def pool():
 
 # ── 初始化 ─────────────────────────────────────────────────────
 
-class TestPoolInit:
-    def test_init_defaults(self):
-        """默认配置初始化"""
-        p = RpycConnectionPool("10.0.0.1", 3251)
-        assert p.ip == "10.0.0.1"
-        assert p.port == 3251
-        assert p.size == 0
-
-    def test_init_with_config(self):
-        """自定义配置"""
-        cfg = PoolConfig(min_size=0, max_size=2)
-        p = RpycConnectionPool("10.0.0.1", 3251, cfg)
-        assert p._config.max_size == 2
-        assert p._config.min_size == 0
-        assert p.size == 0
-
 
 # ── acquire / release ──────────────────────────────────────────
 
 class TestAcquireRelease:
-    async def test_acquire_creates_connection(self, pool):
-        """acquire 创建新连接"""
-        conn = await pool.acquire()
-        assert conn is pool._mock_conn
-        assert pool._total_created == 1
-        assert pool._total_acquired == 1
 
     async def test_acquire_reuse(self, pool):
         """release 后 acquire 复用连接"""
+        assert pool.size == 0
         conn1 = await pool.acquire()
+        assert conn1 is pool._mock_conn and pool._total_acquired == 1
         assert pool.size == 1
 
         await pool.release(conn1)
@@ -112,14 +92,18 @@ class TestAcquireRelease:
     async def test_release_unknown(self, pool):
         """release 未知连接不崩溃"""
         unknown = MagicMock()
+        before = pool.metrics.copy()
         await pool.release(unknown)
+        assert pool.metrics == before
+        unknown.close.assert_not_called()
 
     async def test_acquire_connection_failure(self):
         """连接失败抛异常"""
         p = RpycConnectionPool("10.0.0.1", 9999)
         p._create_connection = MagicMock(side_effect=Exception("connection refused"))
-        with pytest.raises(Exception):
+        with pytest.raises(Exception, match="connection refused"):
             await p.acquire()
+        assert p.size == 0 and not p._in_use
         await p.close()
 
     async def test_metrics(self, pool):
@@ -139,34 +123,30 @@ class TestConnectionPoolManager:
         ConnectionPoolManager._pools.clear()
         ConnectionPoolManager._refcount.clear()
 
-    @pytest.mark.asyncio
-    async def test_acquire_pool_singleton(self):
-        pool1 = ConnectionPoolManager.acquire_pool("10.0.0.1", 3251)
-        pool2 = ConnectionPoolManager.acquire_pool("10.0.0.1", 3251)
-        assert pool1 is pool2
 
     @pytest.mark.asyncio
     async def test_acquire_release_refcount(self):
-        ConnectionPoolManager.acquire_pool("10.0.0.1", 3251)
-        ConnectionPoolManager.acquire_pool("10.0.0.1", 3251)
+        first = ConnectionPoolManager.acquire_pool("10.0.0.1", 3251)
+        second = ConnectionPoolManager.acquire_pool("10.0.0.1", 3251)
+        assert first is second
         assert ConnectionPoolManager._refcount[("10.0.0.1", 3251)] == 2
 
         await ConnectionPoolManager.release_pool("10.0.0.1", 3251)
         assert ConnectionPoolManager._refcount[("10.0.0.1", 3251)] == 1
         assert ("10.0.0.1", 3251) in ConnectionPoolManager._pools
-
-    @pytest.mark.asyncio
-    async def test_release_last_closes_pool(self):
-        ConnectionPoolManager.acquire_pool("10.0.0.1", 3251)
-        pool = ConnectionPoolManager._pools[("10.0.0.1", 3251)]
-        with patch.object(pool, "close") as mock_close:
+        with patch.object(first, "close", new_callable=AsyncMock) as close:
             await ConnectionPoolManager.release_pool("10.0.0.1", 3251)
-            mock_close.assert_called_once()
+            close.assert_awaited_once()
         assert ("10.0.0.1", 3251) not in ConnectionPoolManager._pools
+
 
     @pytest.mark.asyncio
     async def test_release_pool_unknown(self):
+        live = ConnectionPoolManager.acquire_pool("10.0.0.1", 3251)
         await ConnectionPoolManager.release_pool("no-such", 1234)
+        assert ConnectionPoolManager._pools == {("10.0.0.1", 3251): live}
+        assert ConnectionPoolManager._refcount == {("10.0.0.1", 3251): 1}
+        await ConnectionPoolManager.close_all()
 
     @pytest.mark.asyncio
     async def test_close_all(self):
@@ -178,90 +158,101 @@ class TestConnectionPoolManager:
 
 # ── 并发安全回归 (自死锁 / 取消安全) ────────────────────────────
 
-class TestConcurrencySafety:
-    """v0.7 修复: 持锁建连自死锁回归 + acquire 取消安全"""
 
-    def test_create_connection_no_deadlock_under_lock(self):
-        """
-        回归: 持 Condition 锁调用 _create_connection 不应自死锁。
+async def test_ping_outside_pool_lock_and_closed_borrower_releases_once():
+    import threading
 
-        旧实现中 _create_connection 的 logger.debug 访问 self.size,
-        size property 内部 with self._lock (与 Condition 同一把
-        threading.Lock, 不可重入) → 自死锁, 线程永不返回。
-        """
-        import threading
-        import time
+    pool = RpycConnectionPool("127.0.0.1", 7777)
+    conn = make_mock_conn()
+    pool._available.append(conn)
+    entered, finish = threading.Event(), threading.Event()
 
-        import rpyc
-        from rpyc.utils.server import ThreadedServer
+    def ping():
+        entered.set()
+        assert finish.wait(3)
 
-        port = 33995
+    conn.ping.side_effect = ping
+    task = asyncio.create_task(pool.acquire())
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert not pool._lock.locked(), "ping 不能阻塞其他 worker 归还连接"
+    finally:
+        finish.set()
+    assert await task is conn
+    await pool.close()
+    conn.close.assert_not_called()
+    await pool.release(conn)
+    conn.close.assert_called_once()
+    assert pool.size == 0
 
-        class Svc(rpyc.Service):
-            def exposed_ping(self):
-                return True
 
-        server = ThreadedServer(
-            Svc, hostname="127.0.0.1", port=port,
-            protocol_config={"allow_public_attrs": True, "allow_pickle": True},
-        )
-        t = threading.Thread(target=server.start, daemon=True)
-        t.start()
-        try:
-            pool = RpycConnectionPool(
-                "127.0.0.1", port, PoolConfig(connect_timeout=2.0, acquire_timeout=2.0),
-            )
-            result = {}
+async def test_close_idle_connections_once_off_event_loop():
+    import threading
 
-            def _call():
-                with pool._cond:                     # 持锁 (旧实现在此自死锁)
-                    conn = pool._create_connection()
-                    conn.close()
-                result["ok"] = True
+    pool = RpycConnectionPool("127.0.0.1", 7777)
+    main = threading.get_ident()
+    calls = []
+    conn = make_mock_conn()
+    conn.close.side_effect = lambda: calls.append(threading.get_ident())
+    pool._available.append(conn)
+    await pool.close()
+    await pool.close()
+    assert len(calls) == 1 and calls[0] != main
 
-            th = threading.Thread(target=_call, daemon=True)
-            th.start()
-            th.join(timeout=8)
-            assert result.get("ok"), "持锁建连卡死 (自死锁回归)!"
-        finally:
-            server.close()
 
-    async def test_acquire_cancelled_returns_connection(self, pool):
-        """acquire 被取消后, 连接建立完成仍归还池 (不泄漏)"""
-        import time as _time
+async def test_acquire_real_loopback_connection_does_not_deadlock():
+    import threading
+    import rpyc
+    from rpyc.utils.server import ThreadedServer
 
-        orig = pool._create_connection
+    class Service(rpyc.Service):
+        def exposed_ping(self):
+            return "pool-connected"
 
-        def slow_create():
-            _time.sleep(0.5)                 # 模拟慢建连
-            return orig()
+    server = ThreadedServer(Service, hostname="127.0.0.1", port=0, auto_register=False)
+    server._listen()
+    thread = threading.Thread(target=server.start, daemon=True)
+    thread.start()
+    pool = RpycConnectionPool("127.0.0.1", server.port, PoolConfig(connect_timeout=2, acquire_timeout=2))
+    try:
+        conn = await asyncio.wait_for(pool.acquire(), 3)
+        assert await asyncio.to_thread(conn.root.ping) == "pool-connected"
+        await pool.release(conn)
+        assert pool.metrics["available"] == 1
+    finally:
+        await pool.close()
+        server.close()
+        thread.join(timeout=3)
+        assert not thread.is_alive()
 
-        pool._create_connection = slow_create
 
-        task = asyncio.create_task(pool.acquire())
-        await asyncio.sleep(0.1)             # acquire 进行中
+async def test_cancel_during_connection_creation_releases_once_and_pool_remains_usable(pool):
+    import threading
+    entered, finish = threading.Event(), threading.Event()
+    original = pool._create_connection
+
+    def create():
+        entered.set()
+        assert finish.wait(3)
+        return original()
+
+    pool._create_connection = create
+    task = asyncio.create_task(pool.acquire())
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+    finally:
+        finish.set()
 
-        await asyncio.sleep(1.0)             # 等 executor 完成 + 清理协程归还
-        m = pool.metrics
-        assert m["available"] == 1, f"取消后连接应归还 available: {m}"
-        assert m["in_use"] == 0, f"取消后不应泄漏 in_use: {m}"
-        assert m["total_released"] == 1, f"应 release 一次: {m}"
+    async def released():
+        while pool.metrics["total_released"] != 1:
+            await asyncio.sleep(0.002)
 
-    async def test_acquire_after_cancel_pool_usable(self, pool):
-        """取消后池仍可正常 acquire (未损坏)"""
-        task = asyncio.create_task(pool.acquire())
-        await asyncio.sleep(0.01)
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-        await asyncio.sleep(0.3)
-
-        conn = await pool.acquire()
-        assert conn is not None
-        await pool.release(conn)
-        assert pool.metrics["available"] == 1
+    await asyncio.wait_for(released(), 2)
+    assert pool.metrics["available"] == 1 and pool.metrics["in_use"] == 0
+    conn = await pool.acquire()
+    assert conn is pool._mock_conn and pool.metrics["total_created"] == 1
+    await pool.release(conn)
+    assert pool.metrics["available"] == 1 and pool.metrics["total_released"] == 2

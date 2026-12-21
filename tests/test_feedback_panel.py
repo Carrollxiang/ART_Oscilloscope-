@@ -99,8 +99,29 @@ async def test_remote_change_refreshes_ui_and_rejects_open_editor(qt_app, monkey
     panel._on_edit_worker("w1")
     assert warning and consumer._queue.get_nowait() is None
     assert panel._last_status.workers[0].preset_value == 5
-    assert panel._last_status.workers[0].max_error_ratio == 0
+    assert panel._last_status.workers[0].max_error_ratio == 0.3
     assert panel._card_widgets["w1"]._preset_label.text() == "5.0000"
     await manager.stop_all_workers()
     panel.close()
     panel.deleteLater()
+
+
+async def test_card_shows_pause_reason_skips_and_coalesced_count(qt_app):
+    manager = FeedbackManager()
+    panel = FeedbackPanel(feedback_manager=manager)
+    try:
+        await manager.add_worker(FeedbackConfig("w1", "m1", PidConfig(preset_value=1)))
+        worker = manager._workers["w1"]
+        await worker.process(10)
+        worker.offer(0.9)
+        worker.offer(0.8)
+        worker.report_invalid("分母为零")
+        panel.on_status_update(manager._build_status_snapshot())
+        card = panel._card_widgets["w1"]
+        assert "分母为零" in card._stop_reason_label.text()
+        assert "跳过 1" in card._frames_label.text()
+        assert "合并 1" in card._frames_label.text()
+    finally:
+        await manager.stop()
+        panel.close()
+        panel.deleteLater()

@@ -98,14 +98,11 @@ def test_pid_i_limit():
     cfg = PidConfig(preset_value=3.3, kp=0.0, ki=1.0, kd=0.0, i_limit=limit)
     pid = PidController(cfg)
 
-    # 多次累计，确保超过限幅
-    out = None
-    for _ in range(20):
-        out = pid.step(0.0)  # 每次 error = 3.3
-
-    # I 项应被限幅在 ±limit
-    assert out is not None
-    assert abs(out) <= limit + 1e-9
+    for measured, expected in [(0.0, limit), (6.6, -limit)]:
+        pid.reset()
+        for _ in range(20):
+            out = pid.step(measured)
+        assert out == pytest.approx(expected)  # 恒定输出 0 不能冒充限幅成功
 
 
 def test_pid_output_limit():
@@ -114,10 +111,8 @@ def test_pid_output_limit():
     cfg = PidConfig(preset_value=3.3, kp=1.0, ki=0.0, kd=0.0, output_limit=limit)
     pid = PidController(cfg)
 
-    # error=3.3 → P=3.3 → 被限幅到 ±0.02
-    out = pid.step(0.0)
-    assert out is not None
-    assert abs(out) <= limit + 1e-9
+    assert pid.step(0.0) == pytest.approx(limit)
+    assert pid.step(6.6) == pytest.approx(-limit)
 
 
 # ── 死区 ───────────────────────────────────────────────────────
@@ -165,4 +160,4 @@ def test_pid_metrics():
 
     pid.step(4.0)
     assert pid.metrics["errors_count"] == 1
-    assert pid.metrics["last_error"] != 0.0
+    assert pid.metrics["last_error"] == pytest.approx(1.0)

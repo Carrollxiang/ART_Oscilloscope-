@@ -22,6 +22,7 @@ env/
 Thumbs.db
 
 # Logs
+logs/
 *.log
 
 # Config snapshots

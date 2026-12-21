@@ -36,6 +36,7 @@ class FeedbackCommand:
     expected_pid_revision: Optional[int] = None
     request_id: str = ""
     completion: Optional[Future] = field(default=None, repr=False, compare=False)
+    expected_measurement_revision: Optional[int] = None
 
     def complete(self, result: dict):
         """完成进程内回执；Future 不会通过 RPyC 暴露。"""

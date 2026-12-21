@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 import rpyc
 
@@ -65,7 +65,9 @@ class Ad9910Sender:
         profile: int = 0,
         mapping: Optional[Ad9910Mapping] = None,
         pool_config: Optional[PoolConfig] = None,
+        *, write_allowed: Optional[Callable[[], bool]] = None,
     ):
+        self._write_allowed = write_allowed
         self._ip = ip
         self._port = port
         self._device_id = device_id
@@ -223,7 +225,10 @@ class Ad9910Sender:
 
         def _call():
             service = conn.root.get_ad9910_service()
-            return bool(getattr(service, method)(self._device_id, self._profile, value))
+            write = getattr(service, method)
+            if self._write_allowed and not self._write_allowed():
+                return False
+            return bool(write(self._device_id, self._profile, value))
 
         ok = await loop.run_in_executor(None, _call)
         if not ok:

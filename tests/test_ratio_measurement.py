@@ -102,8 +102,18 @@ class TestRatioCompute:
     def test_ratio_same_frame_values(self):
         """比值必须由同一帧的两个通道值算出。"""
         specs = [scalar("CH1_vpp", 0), scalar("CH2_vpp", 1), ratio("r1", "CH2_vpp", "CH1_vpp")]
-        snap = run_processor(specs, make_frame(ch0_vpp=4.0, ch1_vpp=1.0))
-        assert snap.get("r1") == pytest.approx(0.25, rel=1e-6)
+        bus = EventBus()
+        bus.register_topic("frame.raw")
+        bus.register_topic("frame.fitted")
+        queue = bus.subscribe("frame.fitted")
+        processor = MeasurementProcessor(bus, specs=specs)
+        for seq, (a, b, expected) in enumerate([(4.0, 1.0, 0.25), (1.0, 4.0, 4.0)], 1):
+            frame = make_frame(ch0_vpp=a, ch1_vpp=b)
+            frame.sequence_num = seq
+            processor._process_frame(frame)
+            snap = queue.get_nowait()
+            assert snap.sequence_num == seq
+            assert snap.get("r1") == pytest.approx(expected, rel=1e-6)
 
     def test_zero_denominator_is_invalid(self):
         specs = [scalar("CH1_vpp", 0), scalar("CH2_vpp", 1), ratio("r1", "CH1_vpp", "CH2_vpp")]
@@ -150,12 +160,16 @@ class TestRatioCompute:
 
     def test_nan_source_is_invalid(self):
         """源测量为 NaN 时不产出比值 (避免污染 PID 输出)。"""
-        spec = ratio("r1", "CH1_vpp", "CH2_vpp")
-        value, reason = MeasurementProcessor._compute_ratio(
-            spec, {"CH1_vpp": float("nan"), "CH2_vpp": 1.0},
-        )
-        assert value is None
-        assert "NaN" in reason
+        frame = make_frame()
+        frame.data[0, :] = float("nan")
+        snap = run_processor([
+            scalar("CH1_vpp", 0), scalar("CH2_vpp", 1),
+            ratio("r1", "CH1_vpp", "CH2_vpp"),
+        ], frame)
+        assert snap.get("CH1_vpp") is None
+        assert snap.get_invalid("CH1_vpp")
+        assert snap.get("r1") is None
+        assert "分子" in snap.get_invalid("r1")
 
     def test_ratio_cannot_reference_ratio(self):
         """嵌套引用不生效: 比值只从本帧标量结果取值。"""
@@ -181,14 +195,6 @@ class TestRatioCompute:
         assert snap.get("CH1_vpp") == pytest.approx(2.0, rel=1e-6)
         assert snap.get("CH2_mean") == pytest.approx(0.5, rel=1e-6)
         assert snap.get("r1") == pytest.approx(4.0, rel=1e-6)
-
-    def test_invalid_ratio_does_not_raise(self):
-        """连续无效帧只做节流告警, 不抛异常。"""
-        specs = [scalar("CH1_vpp", 0), ratio("r1", "CH1_vpp", "CH2_vpp")]
-        frame = make_frame()
-        for _ in range(5):
-            snap = run_processor(specs, frame)
-            assert "r1" in snap.invalid_reasons
 
 
 # ── FittedSnapshot.invalid_reasons ───────────────────────────────
@@ -273,18 +279,6 @@ class TestReportInvalid:
 
 
 class TestDispatchInvalid:
-    async def test_invalid_snapshot_pauses_worker(self):
-        manager = FeedbackManager()
-        await manager.add_worker(make_config("w1", "r1"), publish=False)
-        worker = manager._workers["w1"]
-
-        snap = FittedSnapshot(invalid_reasons={"r1": "分母接近 0 (1e-12)"})
-        await manager._dispatch_snapshot(snap)
-
-        assert worker.status == SlotStatus.PAUSED
-        assert "分母接近 0" in worker.stop_reason
-        assert worker.frames_processed == 0
-        await manager.stop()
 
     async def test_valid_ratio_still_processed(self):
         manager = FeedbackManager()
@@ -314,6 +308,8 @@ class TestDispatchInvalid:
         assert ratio_worker.status == SlotStatus.PAUSED
         assert scalar_worker.status == SlotStatus.RUNNING
         assert scalar_worker.frames_processed == 1
+        assert "分母接近 0" in ratio_worker.stop_reason
+        assert ratio_worker.frames_processed == 0
         await manager.stop()
 
     async def test_end_to_end_processor_invalid_pauses_worker(self):
@@ -333,3 +329,22 @@ class TestDispatchInvalid:
         assert worker.status == SlotStatus.PAUSED
         assert "分母" in worker.stop_reason
         await manager.stop()
+
+
+def test_invalid_ratio_warning_is_throttled_across_frames(monkeypatch, caplog):
+    bus = EventBus()
+    bus.register_topic("frame.raw")
+    bus.register_topic("frame.fitted")
+    queue = bus.subscribe("frame.fitted")
+    processor = MeasurementProcessor(bus, specs=[scalar("a", 0), ratio("r", "a", "missing")])
+    monkeypatch.setattr("scope.runtime.measurement_processor.time.monotonic", lambda: 100.0)
+    frame = make_frame()
+    for _ in range(5):
+        processor._process_frame(frame)
+        assert "r" in queue.get_nowait().invalid_reasons
+    warnings = lambda: [r for r in caplog.records if "比值测量 'r' 本帧无效" in r.getMessage()]
+    assert len(warnings()) == 1
+    monkeypatch.setattr("scope.runtime.measurement_processor.time.monotonic", lambda: 102.0)
+    processor._process_frame(frame)
+    assert "r" in queue.get_nowait().invalid_reasons
+    assert len(warnings()) == 2

@@ -44,16 +44,18 @@ async def test_setpoint_preserves_state_and_other_config(status):
     assert not worker._trend_errors
     assert worker.last_error == pytest.approx(4.3)
     assert dataclasses.asdict(worker.pid_config) == {
-        **dataclasses.asdict(config), "preset_value": 5.0, "max_error_ratio": 0.0,
+        **dataclasses.asdict(config), "preset_value": 5.0,
     }
 
 
-def test_same_value_disables_guard_without_resetting_history():
+def test_same_value_preserves_guard_and_history():
     worker = FeedbackWorker(FeedbackConfig("w1", "m1", PidConfig(preset_value=1)))
     worker._pid.step(0.9)
     worker._trend_errors.append(0.1)
     controller = worker._pid
-    assert worker.set_setpoint(1)["changed"] is True
+    assert worker.set_setpoint(1)["changed"] is False
+    assert worker.pid_config.max_error_ratio == 0.3
+    assert worker.pid_revision == 0
     assert worker._pid is controller
     assert controller.errors_count == 1
     assert list(worker._trend_errors) == [0.1]
@@ -96,11 +98,14 @@ async def test_old_send_cannot_repopulate_new_target_history():
     assert worker._pid.errors_count == 0
     assert worker._sender is sender
     assert worker.status is SlotStatus.RUNNING
-    # 远离新目标仍能执行反馈，输出由原 PID output_limit 限制。
+    # 距离新目标过远的测量仍受原来的误差保护，接近后才恢复计算。
     await worker.process(0.9)
+    assert worker.frames_processed == 1
+    assert worker.frames_skipped == 1
+    assert not worker._trend_errors
+    await worker.process(9)
     assert worker.frames_processed == 2
-    assert worker.frames_skipped == 0
-    assert list(worker._trend_errors) == [pytest.approx(9.1)]
+    assert list(worker._trend_errors) == [pytest.approx(1.0)]
 
 
 async def test_command_receipt_status_and_config_roundtrip():
@@ -115,7 +120,7 @@ async def test_command_receipt_status_and_config_roundtrip():
     assert result["ok"] and result["status"] == "paused"
     assert result["request_id"] == command.request_id
     snapshot = status_queue.snapshot().workers[0]
-    assert snapshot.preset_value == -2 and snapshot.max_error_ratio == 0
+    assert snapshot.preset_value == -2 and snapshot.max_error_ratio == 0.3
     restored = FeedbackManager()
     await restored.load_config(manager.get_config())
     assert restored.get_config() == manager.get_config()

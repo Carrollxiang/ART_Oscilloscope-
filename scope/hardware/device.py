@@ -2,16 +2,24 @@
 硬件抽象层 — AcquisitionDevice 基类
 
 所有采集设备 (真实 ART USB 卡或模拟器) 实现此接口。
-上位机开发期间使用 SimulatorDevice, 硬件就绪后实现 ArtUsbDevice。
+由 DeviceManager 管理 ArtDevice 和 SimulatorDevice 的采集会话。
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from .stream_watchdog import StreamWatchdog
+
+
+def continuous_block_size(record_length: int) -> int:
+    """驱动读取与断流时限共用的每通道采样块长度。"""
+    return max(record_length // 8, 1024)
 
 
 @dataclass
@@ -44,9 +52,10 @@ class DeviceInfo:
 @dataclass
 class DeviceHealthEvent:
     """设备健康状态变更事件"""
-    state: str       # DeviceHealthState 的 value
+    state: str       # healthy / recovering / resetting / stopped / fatal
     attempt: int     # 当前重连尝试次数
     message: str     # 人类可读描述
+    details: str = ""  # 原始异常堆栈；由驱动工作线程捕获
 
 
 class AcquisitionDevice(ABC):
@@ -63,6 +72,7 @@ class AcquisitionDevice(ABC):
         self._config: Optional[DeviceConfig] = None
         self._info: Optional[DeviceInfo] = None
         self._on_health_event: Optional[Callable[[DeviceHealthEvent], None]] = None
+        self.stream_progress: StreamWatchdog | None = None
 
     # ── 生命周期 ────────────────────────────────────────────────
 
@@ -118,7 +128,7 @@ class AcquisitionDevice(ABC):
     def configure(self, config: DeviceConfig):
         """
         应用设备配置。
-        可在运行中调用 (实时调整采样率、垂直档位等)。
+        运行时通过 config.change 请求，由 DeviceManager 在新会话启动前下发。
         """
         ...
 

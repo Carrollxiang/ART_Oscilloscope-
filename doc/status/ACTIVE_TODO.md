@@ -4,33 +4,28 @@ status: active
 scope: project.backlog
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-10-05"
+last_verified: "2026-12-21"
 applies_to: ART Oscilloscope active backlog
 source: project-maintained
-source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
+source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 ---
 
 # 活跃待办
 
-本页只维护未完成事项和验收方式，不累计历史已完成项。已实现状态见 [NOW](../current/NOW.md)，历史清单见 [归档](../archive/INDEX.md)。优先级是整理后的维护顺序，不改变原有实现。
-
-## P1：架构差异与投递可靠性
-
-| 待办 | 当前依据 | 完成标准 |
-| --- | --- | --- |
-| 通讯测试离开 Qt 主线程 | DevicePanel._run_test 直接加载 DLL / ArtDevice | 经 runtime 命令运行，UI 不做阻塞设备 I/O，有成功/失败状态回传 |
-| device.status 统一设备健康通知 | 现在是设备回调 → ScopeApp Qt signals；topic 未注册 | 定义载荷、注册/发布/消费路径，更新 EventBus 规范与回归 |
-| 明确配置应用时序与确认 | ConfigWorker executor 重建，无帧边界屏障/ack | 记录停止/配置/恢复顺序、应用失败语义，以回归验证承诺范围 |
-| 其他控制命令满队列处理 | 反馈入口已检查 publish 接收数并提供执行回执；config/measurement 等调用方尚未统一处理零超时拒绝 | 按各控制面契约处理拒绝/确认，满队列不静默丢失关键命令 |
+本页只维护未完成事项和验收方式，不累计历史已完成项。已实现状态见 [NOW](../current/NOW.md)，历史清单见 [归档](../archive/INDEX.md)。
 
 ## P2：端到端与交互验收
 
-- [ ] RPyC 设定值服务跨主机连通性及实际反馈验收：核对监听 IP/端口、防火墙、worker ID，验证大范围目标切换后的物理响应；本机 loopback 和隔离 UI 测试不代替此项。
+- [ ] 实测硬件一次重连：在获准条件下验证启动失败、USB 断连、读取/rearm 故障与资源无法释放；按故障编号保存首次错误、一次重连、成功或人工处理终态的硬件日志，确认不切模拟、不自动重启，恢复采集后真实输出保持暂停。验证日志目录不可写时的错误提示和现场存储路径。
 
+- [ ] 平坦脉冲平台实测：记录正常噪声、共同时间漂移、边沿跨窗和单点尖峰时的 Mean/Vpp、容差、误报率与实际反馈影响；据此确定容差，并决定是否将超限升级为反馈暂停。首版仅日志与弹窗，不自动暂停。
+
+- [ ] 按 [ART 采集验收](../guides/ART_ACCEPTANCE.md) 在指定测试台完成实机采集和报告复核。记录实物身份、驱动版本、运行编号、配置命令、各段首帧、参考信号偏差及独立的 Task 释放确认。
+- [ ] 在获准工况下记录连续与有限模式正常等待、配置失败恢复和静默断流。核对读取超时、帧长、断流时限、实际状态时间、恢复首帧与输出端记录，确认仅在手动放行后使用新的有效帧写入。
+- [ ] RPyC 设定值服务跨主机连通性及实际反馈验收：核对双向 TLS、令牌、worker 范围、监听地址和防火墙，在批准范围内验证目标切换与误差保护；本机 loopback 和隔离 UI 测试不代替此项。
 - [ ] RTMQ 服务契约和 set_sideband 参数/单位兼容性确认；完成端到端发送记录。
 - [ ] DAC read/b_voltage/set_ab(0,b) 服务兼容性、反馈极性与 B 通道限幅实机验收，记录 A 通道归零行为。
-- [ ] mock UI 完整流程：新增/编辑/移除 worker、暂停/恢复、保存/加载、改测量类型/时间窗、相同测量 key 读数一致。
-- [ ] 多 worker 负载验收：先覆盖 10 个 worker 的并发与独立暂停，再按需要测量 50 个 worker 的分发延迟；旧清单的 <20 ms 是目标，不是当前保证。
+- [ ] 多 worker 负载验收：已有 10 个 worker 的离线隔离回归，需评估实际链路下的端到端延迟及更大负载；旧清单的 <20 ms 是目标，不是当前保证。
 - [ ] 保存配置和修改测量规格不卡顿的交互记录；同类错误弹窗去重/限流。
 - [ ] 后续 ART/反馈长跑记录固定代码、配置、设备、时长和原始日志；历史长跑陈述未在本轮刷新。
 
@@ -39,6 +34,6 @@ source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
 - [ ] 连接池 min_size / idle_timeout 生效或明确移除无效配置。
 - [ ] Vrms/Freq/Period/DutyCycle 等测量扩展；当前有四种标量特征及 Ratio 派生比值。
 - [ ] 反馈卡片内 MiniChart 趋势图、数据到达状态灯高亮、拖拽排序。
-- [ ] ring_buffer/watchdog、批量发送、多级 PID、Web/REST 监控、串口/Modbus 反馈、HDF5 波形记录与回放、更多触发类型、exe 打包发布：保留规划，不视为当前功能。
+- [ ] ring_buffer、批量发送、多级 PID、Web/REST 监控、串口/Modbus 反馈、HDF5 波形记录与回放、更多触发类型、exe 打包发布：保留规划，不视为当前功能。
 
-以上事项不在本轮文档迁移中修改代码。功能推进时按 [AGENTS](../../AGENTS.md) 的职责边界实现，更新对应规范；项目状态只更新 NOW，待办只在本页关闭。
+功能推进时按 [AGENTS](../../AGENTS.md) 的职责边界实现，更新对应规范；项目状态只更新 NOW，待办只在本页关闭。

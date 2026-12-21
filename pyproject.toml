@@ -45,7 +45,9 @@ all = [
 ]
 
 [tool.pytest.ini_options]
+markers = ["e2e: offline end-to-end tests with isolated UI or a simulated ART driver"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 norecursedirs = ["scripts", ".venv", "artdaq"]
 
 [tool.ruff]

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
+import traceback
 from typing import Callable, Optional
 
 import numpy as np
@@ -19,6 +19,7 @@ from scope.hardware.device import (
     DeviceConfig,
     DeviceInfo,
     DeviceHealthEvent,
+    continuous_block_size,
 )
 from scope.hardware.trigger_detector import TriggerDetector
 from scope.model import RawFrame
@@ -31,12 +32,7 @@ DEFAULT_RATE = 30_000
 DEFAULT_SAMPLES = 5000
 DEFAULT_TIMEOUT = 5.0
 
-# rearm 失败恢复参数
-REARM_RETRY_ATTEMPTS = 3     # 退避重试次数
-REARM_RETRY_DELAY_S = 1.0    # 重试基础间隔 (秒, 按次递增)
-RECONNECT_INTERVAL_S = 5.0   # 停摆后自动重连间隔 (秒)
-RECONNECT_FATAL_THRESHOLD = 3  # 重连连续失败次数达到该值 → 判定驱动卡死, 需重启程序
-
+# 故障恢复预算由 DeviceManager 统一管理；驱动不启动重连线程。
 
 class ArtDevice(AcquisitionDevice):
     """
@@ -56,6 +52,7 @@ class ArtDevice(AcquisitionDevice):
         trigger_source: str = "ai12",
         trigger_level: float = 1.0,
         trigger_slope: str = "rising",
+        read_timeout: float = DEFAULT_TIMEOUT,
     ):
         super().__init__()
 
@@ -69,6 +66,7 @@ class ArtDevice(AcquisitionDevice):
         self._trigger_slope = trigger_slope
 
         self._task = None
+        self._task_lock = threading.RLock()
         self._config: Optional[DeviceConfig] = None
         self._info = DeviceInfo(
             vendor_id=0xFFFF,
@@ -81,17 +79,17 @@ class ArtDevice(AcquisitionDevice):
         )
         self._running = False
         self._seq = 0
-        self._read_timeout = DEFAULT_TIMEOUT
+        self._read_timeout = read_timeout
 
         # 事件驱动采集
         self._done_event = threading.Event()
+        self._awaiting_read = threading.Event()  # 读故障锁存；故障后保持停机，恢复由管理器建立新实例
         self._acquire_thread: Optional[threading.Thread] = None
         self._data_callback: Optional[Callable[[np.ndarray], None]] = None
         self._first_acquisition = True   # 首次采集 INFO，后续 rearm 用 DEBUG
 
-        # 自动重连 (停摆后周期尝试设备级重置 + 重建采集)
+        # 用于中断读取和启动，不承担自动恢复。
         self._reconnect_stop = threading.Event()
-        self._reconnect_thread: Optional[threading.Thread] = None
 
     # ── 生命周期 ────────────────────────────────────────────────
 
@@ -110,11 +108,11 @@ class ArtDevice(AcquisitionDevice):
             self._Edge = Edge
             self._WAIT_INFINITELY = WAIT_INFINITELY
         except ImportError:
-            logger.error("artdaq 未安装, 请确认 Art_DAQ 驱动已安装")
-            return False
+            logger.exception("artdaq 未安装, 请确认 Art_DAQ 驱动已安装")
+            raise
         except OSError as e:
-            logger.error(f"加载 Art_DAQ.dll 失败: {e}")
-            return False
+            logger.exception("加载 Art_DAQ.dll 失败")
+            raise
 
         logger.info(
             f"ArtDevice 已创建: {self._device_name}/{self._ai_channels}, "
@@ -123,17 +121,18 @@ class ArtDevice(AcquisitionDevice):
         return True
 
     def set_data_callback(self, callback: Callable[[np.ndarray], None]):
-        """设置数据就绪回调 (线程安全: 从采集线程调用, 需 emit Qt signal)。"""
+        """设置数据就绪回调 (采集线程回调，只处理 RawFrame)。"""
         self._data_callback = callback
 
     def close(self):
-        """关闭 Task。"""
-        self._running = False
-        self._reconnect_stop.set()  # 停止自动重连
-        self._done_event.set()  # 唤醒 worker 使其退出
-        if self._acquire_thread and self._acquire_thread.is_alive():
-            self._acquire_thread.join(timeout=2.0)
-        self._close_task()
+        """先中断读，确认旧采集线程退出后才允许新实例接管。"""
+        if not self._reconnect_stop.is_set() or self._task is not None:
+            self.stop_acquisition()
+        for thread in (self._acquire_thread,):
+            if thread and thread is not threading.current_thread() and thread.is_alive():
+                thread.join(timeout=2.0)
+                if thread.is_alive():
+                    raise RuntimeError(f"{thread.name} 未能退出")
         logger.info("ArtDevice 已关闭")
 
     def start_acquisition(self, mark_stopped: bool = True):
@@ -149,9 +148,19 @@ class ArtDevice(AcquisitionDevice):
 
         Args:
             mark_stopped: 失败时是否将 _running 置 False。
-                首次启动应置停摆 (True); rearm 重试路径传 False,
+                首次启动应置停摆 (True); 正常 rearm 路径传 False,
                 保持采集线程存活以便恢复后无缝续帧。
         """
+        with self._task_lock:
+            if mark_stopped:
+                self._reconnect_stop.clear()
+                self._done_event.clear()
+                self._awaiting_read.clear()
+            elif self._reconnect_stop.is_set():
+                raise RuntimeError("设备已停止，取消重建")
+            self._start_task(mark_stopped)
+
+    def _start_task(self, mark_stopped: bool):
         cfg = self._config
         if cfg is None:
             raise RuntimeError("请先调用 configure()")
@@ -172,7 +181,7 @@ class ArtDevice(AcquisitionDevice):
                 "PSEUDODIFFERENTIAL": self._TerminalConfiguration.PSEUDODIFFERENTIAL,
             }
             term = term_map.get(term_cfg, self._TerminalConfiguration.NRSE)
-            n_ch = len(cfg.channels_enabled)
+            n_ch = max(cfg.channels_enabled) + 1
 
             # 确保量程数组长度匹配
             while len(cfg.channel_min_vals) < n_ch:
@@ -238,6 +247,8 @@ class ArtDevice(AcquisitionDevice):
 
             # 5. 启动
             task.start()
+            if self._reconnect_stop.is_set():
+                raise RuntimeError("启动期间采集已停止")
             self._running = True
 
             # 6. 启动采集工作线程
@@ -265,30 +276,25 @@ class ArtDevice(AcquisitionDevice):
         except Exception as e:
             if mark_stopped:
                 self._running = False
-            # 清理已创建但未启动成功的 Task, 避免 DAQmx 资源泄漏
-            # (泄漏会导致后续建 Task 报 -50103 resource reserved)
-            if self._task is not None:
-                try:
-                    self._task.close()
-                except Exception:
-                    pass
-                self._task = None
+            # 关闭失败保留句柄，供 stop/close 再次释放。
+            self._close_task()
             logger.error(f"启动采集失败: {e}")
             raise
 
     def stop_acquisition(self):
         """停止采集。"""
+        self._reconnect_stop.set()
         self._running = False
-        self._reconnect_stop.set()  # 停止自动重连
-        self._done_event.set()  # 唤醒 worker
-        if self._task is not None:
-            try:
-                self._task.stop()
-            except Exception as e:
-                logger.warning(f"stop_task 出错: {e}")
-            finally:
-                # 兜底释放 Task 资源, 避免 -50103 (resource reserved)
-                self._close_task()
+        self._done_event.set()
+        with self._task_lock:
+            self._running = False
+            if self._task is not None:
+                try:
+                    self._task.stop()
+                except Exception as e:
+                    logger.warning(f"stop_task 出错: {e}")
+                finally:
+                    self._close_task()
         logger.info("采集已停止")
 
     # ── 数据流 ─────────────────────────────────────────────────
@@ -327,6 +333,8 @@ class ArtDevice(AcquisitionDevice):
         data = np.array(raw_data, dtype=np.float32)
         if data.ndim == 1:
             data = data.reshape(1, -1)
+        if data.ndim != 2 or not data.size:
+            raise RuntimeError("未读到有效采样数据")
         return data
 
     def _trigger_channel_index(self) -> int:
@@ -334,7 +342,10 @@ class ArtDevice(AcquisitionDevice):
         s = str(self._trigger_source).lower()
         if s.startswith("ai"):
             try:
-                return int(s[2:])
+                channel = int(s[2:])
+                if self._config is not None:
+                    return self._config.channels_enabled.index(channel)
+                return channel
             except ValueError:
                 pass
         return 0
@@ -345,64 +356,30 @@ class ArtDevice(AcquisitionDevice):
             sequence_num=self._seq,
             data=chunk.copy(),
             sample_rate=self._config.sample_rate,
+            source="art",
         )
 
     def rearm(self):
-        """
-        重新触发采集 (FINITE 模式 + 硬件触发)。
-
-        FINITE 模式下每帧采集完成后 Task 自动停止。
-        重建整个 Task 以重新等待下一次硬件触发。
-
-        失败时自动恢复: 先退避重试重建 Task (瞬态 -50103 通常一次
-        重试即恢复), 仍失败则设备级 reset() 后重试; 最终失败才停摆
-        并上报健康事件。重试期间 _running 保持 True, 采集线程继续
-        等 DONE 事件, 恢复后无缝续帧。
-        """
-        if not self._running:
+        """有限采集的正常换帧。失败即上报，由设备线程统一重连一次。"""
+        if not self._running or self._reconnect_stop.is_set():
             return
-
-        # 1. 直接重建 (瞬态错误通常直接成功)
         try:
-            self._close_task()
             self.start_acquisition(mark_stopped=False)
+        except Exception as exc:
+            self._report_failure("重新触发失败", exc)
+
+    def _report_failure(self, operation, exc):
+        if self._reconnect_stop.is_set():
             return
-        except Exception:
-            pass
-
-        # 2. 退避重试
-        for attempt in range(1, REARM_RETRY_ATTEMPTS + 1):
-            time.sleep(REARM_RETRY_DELAY_S * attempt)
-            try:
-                self._close_task()
-                self.start_acquisition(mark_stopped=False)
-                self._fire_health(
-                    "healthy", attempt, f"rearm 重试成功 (第 {attempt} 次)"
-                )
-                logger.info("rearm 重试成功 (第 %d 次)", attempt)
-                return
-            except Exception as e:
-                logger.warning("rearm 重试失败 (第 %d 次): %s", attempt, e)
-
-        # 3. 设备级 reset 后再试
-        try:
-            logger.warning("rearm 多次失败, 尝试设备 reset")
-            self.reset()
-            self.start_acquisition(mark_stopped=False)
-            self._fire_health("healthy", 0, "设备 reset 后 rearm 成功")
-            logger.info("设备 reset 后 rearm 成功")
-            return
-        except Exception as e:
-            logger.error(f"设备 reset 后 rearm 仍失败: {e}")
-
-        # 4. 最终失败: 停摆并上报健康事件, 启动自动重连
         self._running = False
-        self._fire_health(
-            "stopped", REARM_RETRY_ATTEMPTS,
-            "rearm 最终失败, 采集已停摆 (请检查设备连接)",
-        )
-        logger.error("rearm 最终失败, 采集已停摆, 启动自动重连")
-        self._start_reconnect_loop()
+        self._awaiting_read.set()
+        logger.exception("%s，停止本次采集并交给设备管理器", operation)
+        if self._on_health_event:
+            try:
+                self._on_health_event(DeviceHealthEvent(
+                    "stopped", 0, f"{operation}，{exc}", traceback.format_exc()))
+            except Exception:
+                logger.exception("设备故障上报失败；本次采集保持停止")
 
     # ── 配置 ───────────────────────────────────────────────────
 
@@ -440,7 +417,8 @@ class ArtDevice(AcquisitionDevice):
         无法解决; 必须调用 DLL 的 ArtDAQ_ResetDevice 才能真正释放。
         """
         try:
-            self._close_task()
+            with self._task_lock:
+                self._close_task()
             import ctypes
             from artdaq._lib import lib_importer
             raw = lib_importer.windll._library
@@ -486,26 +464,36 @@ class ArtDevice(AcquisitionDevice):
         mode = "continuous"
         if self._config is not None:
             mode = getattr(self._config, "acquisition_mode", "continuous")
-        if mode == "continuous":
-            self._continuous_worker()
-        else:
-            self._finite_worker()
+        try:
+            if mode == "continuous":
+                self._continuous_worker()
+            else:
+                self._finite_worker()
+        except Exception as exc:
+            if self._reconnect_stop.is_set():
+                return
+            self._report_failure("采集线程异常", exc)
 
     def _finite_worker(self):
         """FINITE 模式: 等 DONE → 读整帧 → 回调 → rearm。"""
         while self._running:
-            self._done_event.wait(timeout=0.5)  # 0.5s 心跳, 防止死等
+            done = self._done_event.wait(timeout=0.5)
+            if not done and not self._awaiting_read.is_set():
+                if self.stream_progress is not None:
+                    self.stream_progress.waiting_for_trigger()
+                continue  # 正常等待硬件触发，不抢读尚未完成的 Task
             if not self._running:
                 return
             self._done_event.clear()
 
             try:
                 chunk = self.read_chunk()
-            except Exception as e:
-                logger.error(f"读取失败: {e}")
-                continue
+            except Exception as exc:
+                if self._running:
+                    self._report_failure("有限采集读取失败", exc)
+                return
 
-            # 回调通知上层 (线程安全: 上层应 emit Qt signal)
+            # 回调通知上层组帧
             if self._data_callback:
                 self._data_callback(chunk)
 
@@ -518,37 +506,32 @@ class ArtDevice(AcquisitionDevice):
 
         一次性 Task 连续采集 (硬件触发仅启动一次), 帧边界由
         TriggerDetector 在数据流中检测上升沿确定, 帧长 = record_length。
-        读取连续失败时重建 Task (与 rearm 恢复链共用); 重建失败则
-        停摆并走自动重连/自动重启兜底。
+        任何读取失败都停止本会话，由 DeviceManager 在设备线程重连一次。
         """
         cfg = self._config
         if cfg is None:
             return
         frame_len = cfg.record_length
         # 读取块 = 帧长的 1/8 (更频繁读取, 及时清空驱动缓冲, 防 -200279)
-        block = max(frame_len // 8, 1024)
+        block = continuous_block_size(frame_len)
         detector = TriggerDetector(
             trigger_channel=self._trigger_channel_index(),
             level=self._trigger_level,
             frame_length=frame_len,
             slope=self._trigger_slope,
         )
-        consecutive_failures = 0
 
         while self._running:
             try:
                 chunk = self._read_raw(block)
-            except Exception as e:
-                logger.error(f"读取失败: {e}")
-                consecutive_failures += 1
-                time.sleep(0.5)
-                if consecutive_failures >= 2 and self._running:
-                    consecutive_failures = 0
-                    # 重建 Task (连续模式重新配置), 失败则停摆走恢复链
-                    self.rearm()
-                continue
-            consecutive_failures = 0
+            except Exception as exc:
+                if self._running:
+                    detector.reset()
+                    self._report_failure("连续采集读取失败", exc)
+                return
 
+            if self.stream_progress is not None and not self.stream_progress.samples_read():
+                detector.reset()  # 驱动未报错，但相邻块已经跨过静默时限
             for frame in detector.feed(chunk):
                 self._seq += 1
                 if self._data_callback:
@@ -556,86 +539,17 @@ class ArtDevice(AcquisitionDevice):
 
     def _close_task(self):
         if self._task is not None:
-            try:
-                self._task.close()
-            except Exception as e:
-                # close 失败意味着 DAQmx 资源未释放,
-                # 下次建 Task 会报 -50103 (resource reserved)
-                logger.warning(f"关闭 Task 失败 (资源可能未释放): {e}")
+            self._task.close()
             self._task = None
 
     def _fire_health(self, state: str, attempt: int, message: str):
         """触发设备健康状态事件 (若上层注册了回调)。"""
+        if self._reconnect_stop.is_set():
+            return
+        if state == "healthy" and self._awaiting_read.is_set():
+            return  # rearm/重连成功不能替代读故障后的首次成功读取
         if self._on_health_event:
             try:
                 self._on_health_event(DeviceHealthEvent(state, attempt, message))
             except Exception:
-                pass
-
-    def _start_reconnect_loop(self):
-        """停摆后启动后台自动重连 (设备恢复后自动恢复采集, 替代手动重启)。"""
-        if self._reconnect_thread and self._reconnect_thread.is_alive():
-            return
-        self._reconnect_stop.clear()
-        self._reconnect_thread = threading.Thread(
-            target=self._reconnect_worker,
-            daemon=True,
-            name="art-reconnect",
-        )
-        self._reconnect_thread.start()
-        logger.info("自动重连线程已启动 (每 %.0fs 尝试一次)", RECONNECT_INTERVAL_S)
-
-    def _reconnect_worker(self):
-        """后台重连: 周期执行 设备级重置 + 重建采集, 成功即恢复。
-
-        连续失败达到 RECONNECT_FATAL_THRESHOLD 次 → 判定驱动会话卡死
-        (设备在线但 DLL 无法访问, 如 -50302), 进程内无法恢复,
-        上报 fatal 健康事件并停止重连, 由上层自动重启程序。
-        """
-        failures = 0
-        while not self._reconnect_stop.is_set():
-            if self._reconnect_stop.wait(RECONNECT_INTERVAL_S):
-                return
-            if self._running:
-                return
-            logger.info("自动重连: 设备级重置 + 重建采集...")
-            self._fire_health("recovering", 0, "采集已停摆, 正在自动重连...")
-            if not self.reset():
-                failures += 1
-                if failures >= RECONNECT_FATAL_THRESHOLD:
-                    self._fire_health(
-                        "fatal", failures,
-                        f"驱动会话卡死 (ArtDAQ_ResetDevice 连续失败 {failures} 次), 需重启程序",
-                    )
-                    logger.error(
-                        "自动重连连续失败 %d 次, 判定驱动会话卡死, 等待程序重启",
-                        failures,
-                    )
-                    return
-                logger.warning(
-                    "自动重连: 设备级重置失败 (%d/%d), 继续等待",
-                    failures, RECONNECT_FATAL_THRESHOLD,
-                )
-                continue
-            try:
-                self.start_acquisition(mark_stopped=False)
-            except Exception as e:
-                failures += 1
-                if failures >= RECONNECT_FATAL_THRESHOLD:
-                    self._fire_health(
-                        "fatal", failures,
-                        f"驱动会话卡死 (重建采集连续失败 {failures} 次), 需重启程序",
-                    )
-                    logger.error(
-                        "自动重连连续失败 %d 次, 判定驱动会话卡死, 等待程序重启",
-                        failures,
-                    )
-                    return
-                logger.warning(
-                    f"自动重连: 重建采集失败: {e} ({failures}/{RECONNECT_FATAL_THRESHOLD})"
-                )
-                continue
-            failures = 0
-            self._fire_health("healthy", 0, "自动重连成功, 采集已恢复")
-            logger.info("自动重连成功, 采集已恢复")
-            return
+                logger.exception("设备健康回调失败")

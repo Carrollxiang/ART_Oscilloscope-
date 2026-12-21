@@ -7,9 +7,7 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import asdict
-from typing import Optional, Callable
 
 from PyQt6.QtCore import pyqtSignal, Qt
 from PyQt6.QtWidgets import (
@@ -29,8 +27,8 @@ from PyQt6.QtWidgets import (
 )
 
 from scope.hardware import DeviceConfig
-
-logger = logging.getLogger(__name__)
+from scope.hardware.device_settings import default_art_params, parse_ai_channels
+from scope.runtime import ConfigResult, DeviceStatus
 
 
 class DevicePanel(QWidget):
@@ -38,10 +36,12 @@ class DevicePanel(QWidget):
     设备设置面板 (替换原来的"触发"Tab)。
 
     所有 ART 采集卡配置在此完成 + 通讯测试按钮。
-    配置确认后发射 config_applied 信号，由 MainWindow 发布到 EventBus 控制面。
+    编辑区保存草稿，运行配置与应用结果由状态和回执分别更新。
     """
 
-    config_applied = pyqtSignal(dict, object)  # (params, DeviceConfig)
+    config_requested = pyqtSignal(dict, object)
+    test_requested = pyqtSignal(dict, object)
+    retry_requested = pyqtSignal()
 
     TERMINAL_MODES = [
         ("NRSE", "NRSE"),
@@ -55,6 +55,7 @@ class DevicePanel(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._last_status = None
         self._build_ui()
 
     def _build_ui(self):
@@ -63,7 +64,7 @@ class DevicePanel(QWidget):
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         scroll.setStyleSheet("QScrollArea { border: none; }")
 
         container = QWidget()
@@ -76,13 +77,18 @@ class DevicePanel(QWidget):
         c4 = QVBoxLayout()
 
         # ── 列1: 设备标识 ──
-        g1 = QGroupBox("设备")
+        g1 = QGroupBox("设备草稿")
         f1 = QFormLayout(g1)
-        self.editDeviceName = QLineEdit("Dev42")
-        self.editAiChannels = QLineEdit("ai0:15")
+        self.editDeviceName = QLineEdit()
+        self.editAiChannels = QLineEdit()
         f1.addRow("设备名", self.editDeviceName)
         f1.addRow("AI 通道", self.editAiChannels)
         c1.addWidget(g1)
+        self.activeStatus = QLabel("等待设备启动")
+        self.activeStatus.setWordWrap(True)
+        self.activeStatus.setTextFormat(Qt.TextFormat.PlainText)
+        c1.addWidget(self.activeStatus)
+        c1.addStretch()
 
         # ── 列2: 硬件触发 ──
         g3 = QGroupBox("硬件触发")
@@ -106,9 +112,6 @@ class DevicePanel(QWidget):
                         self.cmbTrigSlope.setEnabled(on),
                         self.spinTrigLevel.setEnabled(on))
         )
-        self.chkTrig.setChecked(True)
-        self.editTrigSrc.setText("ai12")
-        self.spinTrigLevel.setValue(1.0)
         c2.addWidget(g3)
         c2.addStretch()
 
@@ -121,23 +124,21 @@ class DevicePanel(QWidget):
         f2.addRow("接地方式", self.cmbTerminal)
         self.spinTimeout = QDoubleSpinBox()
         self.spinTimeout.setRange(0.1, 60.0)
-        self.spinTimeout.setValue(5.0)
         self.spinTimeout.setSuffix(" s")
         f2.addRow("读取超时", self.spinTimeout)
         self.spinSampleRate = QSpinBox()
         self.spinSampleRate.setRange(100, 250_000)
-        self.spinSampleRate.setValue(30_000)
         self.spinSampleRate.setSuffix(" Sa/s")
         f2.addRow("采样率", self.spinSampleRate)
         dur = QHBoxLayout()
         self.spinDuration = QDoubleSpinBox()
-        self.spinDuration.setRange(0.001, 60.0)
-        self.spinDuration.setValue(0.5)
-        self.spinDuration.setSuffix(" s")
         self.spinDuration.setDecimals(3)
+        self.spinDuration.setRange(0.001, 60.0)
+        self.spinDuration.setSuffix(" s")
         self.spinDuration.setSingleStep(0.1)
-        self.lblSamples = QLabel("= 5000 样本")
+        self.lblSamples = QLabel()
         self.spinDuration.valueChanged.connect(self._update_samples)
+        self.spinSampleRate.valueChanged.connect(self._update_samples)
         dur.addWidget(self.spinDuration)
         dur.addWidget(self.lblSamples)
         f2.addRow("采样时长", dur)
@@ -146,32 +147,36 @@ class DevicePanel(QWidget):
             self.cmbSampleMode.addItem(label, code)
         f2.addRow("采样模式", self.cmbSampleMode)
         c3.addWidget(g2)
+        c3.addStretch()
 
         # ── 列4: 通讯测试 ──
         g4 = QGroupBox("通讯测试")
         t4 = QVBoxLayout(g4)
-        self.btnTest = QPushButton("🧪 测试硬件通讯")
+        self.btnTest = QPushButton("测试硬件通讯")
+        self.btnTest.setToolTip("已连接时等待当前设备新帧。故障停止后可临时测试草稿，不切换采集。")
         self.btnTest.clicked.connect(self._run_test)
         t4.addWidget(self.btnTest)
         self.testStatus = QLabel("就绪")
         self.testStatus.setWordWrap(True)
-        self.testStatus.setStyleSheet(
-            "padding: 4px; background: #1a1a2e; border: 1px solid #333; "
-            "font-family: Consolas; font-size: 11px;")
+        self.testStatus.setTextFormat(Qt.TextFormat.PlainText)
         t4.addWidget(self.testStatus)
         c4.addWidget(g4)
         c4.addStretch()
 
-        grid.addLayout(c1)
-        grid.addLayout(c2)
-        grid.addLayout(c3)
-        grid.addLayout(c4)
+        grid.addLayout(c1, 25)
+        grid.addLayout(c2, 21)
+        grid.addLayout(c3, 31)
+        grid.addLayout(c4, 23)
 
         scroll.setWidget(container)
         layout.addWidget(scroll)
 
         # ── 应用按钮 (固定底部) ──
-        self.btnApply = QPushButton("✅ 应用配置到设备")
+        self.applyStatus = QLabel("应用配置会中断采集，真实反馈需手动恢复")
+        self.applyStatus.setTextFormat(Qt.TextFormat.PlainText)
+        self.applyStatus.setWordWrap(True)
+        layout.addWidget(self.applyStatus)
+        self.btnApply = QPushButton("应用配置到设备")
         self.btnApply.setStyleSheet(
             "QPushButton {"
             "  padding: 8px; font-weight: bold; font-size: 13px;"
@@ -183,75 +188,76 @@ class DevicePanel(QWidget):
         )
         self.btnApply.clicked.connect(self._apply)
         layout.addWidget(self.btnApply)
+        self.btnRetry = QPushButton("重试连接（使用最近生效配置）")
+        self.btnRetry.setEnabled(False)
+        self.btnRetry.clicked.connect(self.retry_requested.emit)
+        layout.addWidget(self.btnRetry)
 
-        self._update_samples()
+        self.load_params(default_art_params(), asdict(DeviceConfig()))
 
     # ── 内部 ───────────────────────────────────────────────────
 
     def _update_samples(self):
         rate = self.spinSampleRate.value()
         dur = self.spinDuration.value()
-        self.lblSamples.setText(f"= {int(rate * dur)} 样本")
+        self.lblSamples.setText(f"= {max(round(rate * dur), 10)} 样本")
 
     def _run_test(self):
-        """DLL 预检 + ArtDevice 全链路测试。"""
-        self.btnTest.setEnabled(False)
-        self.testStatus.setText("⏳ 测试中...")
-        self.testStatus.setStyleSheet(
-            "padding:4px;background:#1a1a2e;border:1px solid #666;"
-            "font-family:Consolas;font-size:11px;color:yellow;")
-        from PyQt6.QtCore import QCoreApplication
-        QCoreApplication.processEvents()
-
-        import ctypes
-        try:
-            ctypes.windll.LoadLibrary("Art_DAQ")
-        except Exception:
-            self.testStatus.setText(
-                "❌ 未找到 Art_DAQ.dll — 请安装 ART 驱动")
-            self.testStatus.setStyleSheet(
-                "padding:4px;background:#1a0a0a;border:1px solid #a00;"
-                "font-family:Consolas;font-size:11px;color:#f44;")
-            self.btnTest.setEnabled(True)
-            return
-
-        try:
-            p = self.get_params()
-            cfg = self.get_config()
-            from scope.hardware.art_device import ArtDevice
-            art_params = dict(p)
-            read_timeout = art_params.pop("read_timeout")
-            dev = ArtDevice(**art_params)
-            dev._read_timeout = read_timeout
-
-            lines = [f"🟡 设备: {p['device_name']}/{p['ai_channels']}"]
-            dev.open()
-            lines.append("✅ open()")
-            dev.configure(cfg)
-            lines.append("✅ configure()")
-            dev.start_acquisition()
-            lines.append("✅ start_acquisition()")
-            chunk = dev.read_chunk()
-            lines.append(f"✅ read_chunk()  {chunk.shape[0]}ch×{chunk.shape[1]}samples")
-            dev.stop_acquisition()
-            dev.close()
-            lines.append("✅ stop/close")
-
-            self.testStatus.setText("\n".join(lines))
-            self.testStatus.setStyleSheet(
-                "padding:4px;background:#0a1a0a;border:1px solid #0a0;"
-                "font-family:Consolas;font-size:11px;color:#0f0;")
-        except Exception as e:
-            self.testStatus.setText(f"❌ {e}")
-            self.testStatus.setStyleSheet(
-                "padding:4px;background:#1a0a0a;border:1px solid #a00;"
-                "font-family:Consolas;font-size:11px;color:#f44;")
-        finally:
-            self.btnTest.setEnabled(True)
+        self.test_requested.emit(self.get_params(), self.get_config())
 
     def _apply(self):
-        """发射 config_applied 信号。"""
-        self.config_applied.emit(self.get_params(), self.get_config())
+        self.config_requested.emit(self.get_params(), self.get_config())
+
+    def show_pending(self, action: str, change_id: int):
+        if action == "retry":
+            self.btnRetry.setEnabled(False)
+        label = self.testStatus if action == "test" else self.applyStatus
+        if action == "test":
+            self.btnTest.setEnabled(False)
+        label.setText(f"#{change_id} 已提交，等待{'通讯测试' if action == 'test' else '应用'}结果…")
+        label.setToolTip("")
+        label.setStyleSheet("border-left: 3px solid #CB9025; padding-left: 6px;")
+
+    def show_result(self, result: ConfigResult):
+        if result.action == "retry":
+            self.btnRetry.setEnabled(bool(not result.ok and self._last_status and self._last_status.requires_attention))
+        label = self.testStatus if result.action == "test" else self.applyStatus
+        if result.action == "test":
+            self.btnTest.setEnabled(True)
+        color = "#33985B" if result.ok else "#DA5640"
+        label.setStyleSheet(f"border-left: 3px solid {color}; padding-left: 6px;")
+        text = result.message.replace("\n", " ")
+        if len(text) > 120:
+            text = text[:119] + "…"
+        label.setText(f"#{result.change_id} {text}")
+        label.setToolTip(result.message)
+
+    def show_device_status(self, status: DeviceStatus):
+        self._last_status = status
+        self.btnRetry.setEnabled(status.requires_attention)
+        active = status.active
+        if active is None:
+            self.activeStatus.setText(status.message[:100])
+        else:
+            mode = "连续" if active.acquisition_mode == "continuous" else "有限"
+            prefix = {"stalled": "静默断流 · ", "recovering": "恢复中 · "}.get(status.state, "")
+            self.activeStatus.setText(
+                f"{prefix}运行配置 v{status.config_revision} · {active.device_name}/{active.ai_channels}\n"
+                f"{active.sample_rate:g} Sa/s · {active.record_length} 点 · {mode}"
+            )
+        detail = status.message
+        if active and status.source == "art":
+            trigger = active.trigger_source or "关闭"
+            detail += (
+                f"\n{active.terminal_config} · 超时 {active.read_timeout:g} s"
+                f"\n硬件触发 {trigger}"
+            )
+            if status.silence_timeout_s:
+                detail += f"\n静默保护 {status.silence_timeout_s:g} s"
+            if active.trigger_source:
+                slope = "上升沿" if active.trigger_slope == "rising" else "下降沿"
+                detail += f" · {slope} · {active.trigger_level:g} V"
+        self.activeStatus.setToolTip(detail)
 
     # ── 公开接口 ───────────────────────────────────────────────
 
@@ -269,26 +275,11 @@ class DevicePanel(QWidget):
 
     def get_config(self) -> DeviceConfig:
         rate = self.spinSampleRate.value()
-        samples = int(rate * self.spinDuration.value())
-        # 从 ai_channels 解析实际通道数
-        ch_str = self.editAiChannels.text()
-        if ":" in ch_str:
-            parts = ch_str.split(":")[-1]
-            try:
-                end = int(parts)
-                start_str = ch_str.split(":")[0]
-                start = int(''.join(c for c in start_str if c.isdigit()) or 0)
-                n_ch = end - start + 1
-            except ValueError:
-                n_ch = 4
-        else:
-            n_ch = 4
+        samples = round(rate * self.spinDuration.value())
         return DeviceConfig(
             sample_rate=rate,
             record_length=max(samples, 10),
-            channels_enabled=list(range(n_ch)),
-            channel_min_vals=[-10.0] * n_ch,
-            channel_max_vals=[10.0] * n_ch,
+            channels_enabled=parse_ai_channels(self.editAiChannels.text()),
             acquisition_mode=self.cmbSampleMode.currentData().lower(),
         )
 

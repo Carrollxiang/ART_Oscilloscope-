@@ -3,6 +3,7 @@
 from .device import AcquisitionDevice, DeviceConfig, DeviceInfo, DeviceHealthEvent
 from .art_device import ArtDevice
 from .simulator import SimulatorDevice
+from .device_manager import DeviceManager
 
 __all__ = [
     "AcquisitionDevice",
@@ -11,4 +12,5 @@ __all__ = [
     "DeviceHealthEvent",
     "ArtDevice",
     "SimulatorDevice",
+    "DeviceManager",
 ]

@@ -1,21 +1,23 @@
 """
 FeedbackWorker — 独立反馈单元
 
-被动接收测量值，内部持有 PidController，调用 PID 计算后发送调整指令。
+接收 Manager 分发的最新测量值，独立调度 PID 和目标发送，暂停时仍刷新读数。
 """
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 import math
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from numbers import Real
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from scope.model.enums import SlotStatus
+from scope.runtime.device_status import DeviceStatus
 from scope.runtime.pid_controller import PidConfig, PidController
 
 
@@ -114,7 +116,32 @@ class FeedbackConfig:
 class FeedbackWorker:
     """独立反馈 worker — 被动接收，不订阅 EventBus"""
 
-    def __init__(self, config: FeedbackConfig):
+    def __init__(
+        self, config: FeedbackConfig, *,
+        device_status: Optional[Callable[[], Optional[DeviceStatus]]] = None,
+        input_blocked: Optional[Callable[[], bool]] = None,
+        measurement_version: Optional[Callable[[], Optional[int]]] = None,
+        on_processed: Optional[Callable[[], None]] = None,
+        send_lock: Optional[asyncio.Lock] = None,
+        pid_revision: int = 0,
+    ):
+        self._device_status = device_status
+        self._input_blocked = input_blocked
+        self._measurement_version = measurement_version
+        self._input_version = measurement_version() if measurement_version else 0
+        self._on_processed = on_processed
+        self._send_lock = send_lock
+        self._observed_device = device_status() if device_status else None
+        self._armed_device: Optional[DeviceStatus] = None
+        self._pid_device: Optional[DeviceStatus] = None
+        self._accept_after = 0.0
+        self._epoch = 0
+        self._sending_epoch = -1
+        self._sending_version: int | None = None
+        self._pending: Optional[float] = None
+        self._pending_at = self._sending_at = 0.0
+        self._consumer: Optional[asyncio.Task] = None
+        self.frames_coalesced = 0
         self._config = config
         self._pid = PidController(config.pid_config)
         self._status = SlotStatus.IDLE
@@ -127,7 +154,7 @@ class FeedbackWorker:
         self._frames_skipped: int = 0       # 单帧误差保护跳过的帧数
         self._first_send_logged: bool = False
         self._processing: bool = False          # 上一帧发送未完成时跳过本帧
-        self._pid_revision = 0
+        self._pid_revision = pid_revision
         self._next_retry_ts: float = 0.0        # 发送失败冷却截止 (monotonic)
         self._stop_reason: str = ""             # 自动暂停原因 (误差趋势变差等)
         self._trend_errors: deque = deque(maxlen=self._config.pid_config.trend_window or 1)
@@ -178,6 +205,8 @@ class FeedbackWorker:
 
     def update_pid_config(self, pid_config: PidConfig):
         """运行时更新 PID 参数，重置控制器状态"""
+        self._invalidate_pending()
+        self._trend_errors = deque(maxlen=pid_config.trend_window or 1)
         self._config.pid_config = pid_config
         self._pid = PidController(pid_config)
         self._pid_revision += 1
@@ -191,64 +220,177 @@ class FeedbackWorker:
         """在运行线程原子更新测量设定值，保持生命周期和 sender。"""
         value = normalize_setpoint(value)
         previous = self.pid_config.preset_value
-        target_changed = value != previous
-        changed = target_changed or self.pid_config.max_error_ratio != 0
+        changed = value != previous
         if changed:
-            config = dataclasses.replace(self.pid_config, preset_value=value, max_error_ratio=0.0)
+            self._invalidate_pending()
+            config = dataclasses.replace(self.pid_config, preset_value=value)
             self._config.pid_config = config
-            if target_changed:
-                self._pid = PidController(config)
-                self._trend_errors.clear()
-            else:
-                # 同值请求只关闭保护，不重置已有 PID 历史。
-                self._pid.update_config(config, reset_history=False)
+            self._pid = PidController(config)
+            self._trend_errors.clear()
             self._pid_revision += 1
         self._last_error = None if self._last_value is None else value - self._last_value
         return {
             "previous_value": previous, "preset_value": value,
-            "max_error_ratio": 0.0, "status": self.status.value, "changed": changed,
+            "max_error_ratio": self.pid_config.max_error_ratio,
+            "status": self.status.value, "changed": changed,
         }
 
     # ── 生命周期 ───────────────────────────────────────────────
 
-    async def start(self):
-        """启动 worker"""
+    def _invalidate_pending(self):
+        self._epoch += 1
+        self._pending = None
+        self._accept_after = time.perf_counter()
+
+    def _suspend(self, reason: str):
+        self._invalidate_pending()
+        self._status = SlotStatus.PAUSED
+        self._armed_device = None
+        self._stop_reason = reason
+
+    def _arm(self, *, require_resume=False) -> bool:
+        if self._measurement_version:
+            self._input_version = self._measurement_version()
+            if self._input_version is None:
+                self._suspend("输入无效: 测量项已移除或未生效")
+                return False
+        if self._target and self._device_status:
+            status = self._device_status()
+            if not status or not status.output_allowed:
+                self._suspend("禁止输出: " + (status.message if status else "等待健康 ART 采集"))
+                return False
+            if require_resume:
+                self._suspend("真实输出待确认，请手动恢复")
+                return False
+            if self._pid_device is not status:
+                self._pid.reset()
+                self._pid_device = status
+            self._observed_device = self._armed_device = status
+        self._invalidate_pending()
         self._status = SlotStatus.RUNNING
+        self._stop_reason = ""
+        self._trend_errors.clear()
+        if self._target and self._sender is None:
+            self._sender = self._create_sender()
+        return True
+
+    def sync_measurement(self) -> bool:
+        """只撤销本输入定义发生变化的任务。删除、重建同名项也不能复用旧许可。"""
+        if not self._measurement_version or self._status == SlotStatus.IDLE:
+            return False
+        version = self._measurement_version()
+        if version == self._input_version:
+            return False
+        initial = self._input_version == 0 and self._last_value is None
+        self._input_version = version
+        self._last_value = self._last_error = None
+        self._pid.reset()
+        self._trend_errors.clear()
+        if version is None:
+            self.report_invalid("测量项已移除或未生效")
+        elif not initial and self._target and self._status == SlotStatus.RUNNING:
+            self._suspend("测量定义已改变，请检查后手动恢复输出")
+        else:
+            self._invalidate_pending()
+            if self._stop_reason == "输入无效: 测量项已移除或未生效":
+                self._stop_reason = "测量项已恢复，请手动恢复"
+        return True
+
+    def sync_device(self):
+        """即使无新帧也撤销许可；设备重新健康后等待显式恢复。"""
+        if not self._device_status or self._status == SlotStatus.IDLE:
+            return
+        status = self._device_status()
+        if status is not self._observed_device:
+            self._observed_device = status
+            self._last_value = self._last_error = None
+            self._pid.reset()
+            self._invalidate_pending()
+        if not self._target:
+            return
+        if self._status == SlotStatus.RUNNING and self._armed_device is not status:
+            self._suspend("采集状态已改变，请检查设备后手动恢复")
+        if not status or not status.output_allowed:
+            reason = "禁止输出: " + (status.message if status else "等待健康 ART 采集")
+            if self._stop_reason != reason:
+                self._suspend(reason)
+        elif self._stop_reason.startswith("禁止输出: "):
+            self._stop_reason = "采集已恢复，请手动恢复输出"
+
+    def accepts_frame(self, snapshot) -> bool:
+        if self._input_version is None:
+            return False
+        if not self._device_status:
+            return True
+        status = self._device_status()
+        if not status:
+            return not self._target
+        if status.state not in ("healthy", "simulating"):
+            return False
+        if getattr(snapshot, "device_generation", 0) != status.generation:
+            return False
+        if getattr(snapshot, "source", None) != status.source:
+            return False
+        acquired_at = getattr(snapshot, "acquired_at", None)
+        if acquired_at is None or not status.accepts_timestamp(acquired_at, time.perf_counter()):
+            return False
+        return not self._target or self._status != SlotStatus.RUNNING or (
+            self._armed_device is status and snapshot.acquired_at > self._accept_after
+        )
+
+    def _can_write(self) -> bool:
+        """在实际写调用前再次检查，覆盖建连、等待 executor 和 DAC 读取期间的撤销。"""
+        device = self._armed_device
+        return (
+            self._status == SlotStatus.RUNNING
+            and self._sending_epoch == self._epoch
+            and self._sending_version is not None
+            and (not self._measurement_version or self._sending_version == self._measurement_version())
+            and (not self._device_status or (
+                device is not None and device is self._device_status()
+                and device.accepts_timestamp(self._sending_at, time.perf_counter())
+            ))
+            and (not self._input_blocked or not self._input_blocked())
+        )
+
+    async def start(self, *, require_resume=False):
         self._pid.reset()
         self._sender_error = ""
         self._first_send_logged = False
-        self._stop_reason = ""
         self._frames_skipped = 0
-        self._trend_errors.clear()
-        self._sender = self._create_sender()
-        chain = type(self._target).__name__ if self._target else "none"
-        status = "(sender OK)" if self._sender or self._target is None else "(sender FAILED)"
-        logger.info(
-            'FeedbackWorker "%s" started (target=%s) %s',
-            self.worker_id, chain, status,
-        )
+        self._arm(require_resume=require_resume)
+        logger.info('FeedbackWorker "%s" started (%s)', self.worker_id, self.status.value)
+
+    def deactivate(self):
+        """先撤销许可与待处理值，随后才能等待已开始的调用收尾。"""
+        self._invalidate_pending()
+        self._armed_device = None
+        self._status = SlotStatus.IDLE
 
     async def stop(self):
-        """停止 worker，释放目标设备连接。"""
-        self._status = SlotStatus.IDLE
+        self.deactivate()
+        task = self._consumer
+        if task is not None:
+            if not self._processing:
+                # 尚在排队等设备锁，未进入发送。正在执行的 RPC 则必须自然结束。
+                task.cancel()
+            await asyncio.shield(asyncio.gather(task, return_exceptions=True))
+            self._consumer = None
         if self._sender:
             await self._sender.close()
             self._sender = None
-        logger.info(f'FeedbackWorker "{self.worker_id}" stopped')
+        logger.info('FeedbackWorker "%s" stopped', self.worker_id)
 
     async def pause(self):
-        """暂停 worker（保留 PID 状态）"""
         if self._status == SlotStatus.RUNNING:
-            self._status = SlotStatus.PAUSED
-            logger.info(f'FeedbackWorker "{self.worker_id}" paused')
+            self._suspend("")
+            logger.info('FeedbackWorker "%s" paused', self.worker_id)
 
     async def resume(self):
-        """恢复 worker (清除自动暂停原因与趋势窗口)"""
         if self._status == SlotStatus.PAUSED:
-            self._status = SlotStatus.RUNNING
-            self._stop_reason = ""
-            self._trend_errors.clear()
-            logger.info(f'FeedbackWorker "{self.worker_id}" resumed')
+            if not self._arm():
+                raise ValueError(self._stop_reason)
+            logger.info('FeedbackWorker "%s" resumed', self.worker_id)
 
     def report_invalid(self, reason: str):
         """
@@ -261,19 +403,62 @@ class FeedbackWorker:
         if self._status == SlotStatus.IDLE:
             return
 
-        if self._status == SlotStatus.RUNNING:
-            self._status = SlotStatus.PAUSED
-
         text = f"输入无效: {reason}"
-        if text != self._stop_reason:
-            self._stop_reason = text
+        if self._status == SlotStatus.RUNNING or text != self._stop_reason:
+            self._suspend(text)
             logger.warning(
                 'FeedbackWorker "%s" 已自动暂停: %s', self.worker_id, text,
             )
 
     # ── 核心处理 ───────────────────────────────────────────────
 
-    async def process(self, value: float):
+    def offer(self, value: float, *, acquired_at: float | None = None):
+        """单槽邮箱，只保留最新值。等待慢发送时读数继续刷新。"""
+        if self._status == SlotStatus.IDLE:
+            return
+        if not math.isfinite(value):
+            self.report_invalid("测量值不是有限数")
+            return
+        self._last_value = value
+        self._last_error = self.pid_config.preset_value - value
+        if self._status != SlotStatus.RUNNING:
+            return
+        if self._pending is not None:
+            self.frames_coalesced += 1
+        self._pending = value
+        self._pending_at = time.perf_counter() if acquired_at is None else acquired_at
+        if self._consumer is None:
+            self._consumer = asyncio.create_task(
+                self._consume_latest(), name=f"feedback-{self.worker_id}",
+            )
+
+    async def _consume_latest(self):
+        try:
+            while self._pending is not None:
+                # 在取得设备锁后才取最新值和计算 PID，避免排队的旧增量被重放。
+                if self._send_lock is None:
+                    await self._process_pending()
+                else:
+                    async with self._send_lock:
+                        await self._process_pending()
+                if self._on_processed:
+                    self._on_processed()
+                if self._pending is not None:
+                    await asyncio.sleep(0)
+        except Exception:
+            logger.exception('FeedbackWorker "%s" 消费异常', self.worker_id)
+            self.report_invalid("反馈处理异常")
+            if self._on_processed:
+                self._on_processed()
+        finally:
+            self._consumer = None
+
+    async def _process_pending(self):
+        value, self._pending = self._pending, None
+        if value is not None and self._status == SlotStatus.RUNNING:
+            await self._process_value(value, acquired_at=self._pending_at)
+
+    async def process(self, value: float, *, acquired_at: float | None = None):
         """
         处理单个测量值。
 
@@ -281,10 +466,28 @@ class FeedbackWorker:
         先无条件刷新订阅值 (last_value/last_error); 非 RUNNING 状态
         (PAUSED/IDLE) 仅刷新值, 不执行 PID 计算与发送。
         """
+        if not math.isfinite(value):
+            self.report_invalid("测量值不是有限数")
+            return
+        await self._process_value(value, acquired_at=acquired_at)
+
+    async def _process_value(self, value: float, *, acquired_at: float | None = None):
+        """消费已由 offer/process 检查的有限值；等待后仅复查可变运行状态。"""
+        epoch = self._epoch
+        self.sync_device()
+        if self.sync_measurement() or epoch != self._epoch:
+            return
+        now = time.perf_counter()
+        if acquired_at is None:
+            acquired_at = now
+        if self._armed_device and not self._armed_device.accepts_timestamp(acquired_at, now):
+            return
         self._last_value = value
         self._last_error = self._config.pid_config.preset_value - value
 
         if self._status != SlotStatus.RUNNING:
+            return
+        if self._input_blocked and self._input_blocked():
             return
         if self._processing:
             # 上一帧仍在发送中 (网络慢/不可达), 跳过本帧避免并发堆积
@@ -294,7 +497,10 @@ class FeedbackWorker:
             return
 
         self._processing = True
-        pid_revision = self._pid_revision
+        self._sending_epoch = self._epoch
+        self._sending_at = acquired_at
+        self._sending_version = self._input_version
+        sent_error = self._last_error
         try:
             pid_cfg = self._config.pid_config
 
@@ -316,13 +522,17 @@ class FeedbackWorker:
             delta = self._pid.step(value)
             self._frames_processed += 1
             if delta is not None and self._target:
+                if not self._can_write():
+                    return
                 ok = await self._send_to_target(delta)
-                if ok and pid_revision == self._pid_revision:
+                if not self._can_write():
+                    return
+                if ok:
                     # ── 功能2: 误差趋势检测 ──
                     # 每 trend_window 次成功反馈检查: |末误差| > |首误差|
                     # (不降反增) → 暂停 worker, 等待手动恢复。
-                    self._check_error_trend()
-                elif not ok:
+                    self._check_error_trend(sent_error)
+                else:
                     self._next_retry_ts = time.monotonic() + RETRY_COOLDOWN_S
             elif delta is not None:
                 logger.debug(
@@ -330,98 +540,40 @@ class FeedbackWorker:
                     f"(no target configured)"
                 )
         except Exception as e:
-            self._next_retry_ts = time.monotonic() + RETRY_COOLDOWN_S
+            if self._sending_epoch == self._epoch:
+                self._next_retry_ts = time.monotonic() + RETRY_COOLDOWN_S
             logger.error(f'FeedbackWorker "{self.worker_id}" error: {e}', exc_info=True)
         finally:
+            self._sending_epoch = -1
+            self._sending_version = None
             self._processing = False
 
     async def _send_to_target(self, delta: float) -> bool:
-        """
-        发送调整指令到目标设备。
-
-        Args:
-            delta: PID 计算出的调整量
-
-        Returns:
-            True 发送成功; False 无 sender/发送失败 (用于失败冷却)
-        """
-        if self._sender is None or not self._target:
-            logger.debug(f'Worker "{self.worker_id}" delta={delta:.6f} (no sender)')
+        """三类 sender 共用调整接口。旧调用的结果不计入当前运行期。"""
+        target = self._target
+        if self._sender is None or target is None:
             return False
-
         try:
-            if isinstance(self._target, Ad9910Target):
-                ok = await self._sender.adjust_delta(delta)
-                if ok:
-                    if not self._first_send_logged:
-                        self._first_send_logged = True
-                        logger.info(
-                            'Worker "%s" 首次反馈成功 → AD9910 %s:%d delta=%+.6f',
-                            self.worker_id, self._target.ip, self._target.port, delta,
-                        )
-                    else:
-                        logger.debug(
-                            'Worker "%s" delta=%+.6f → AD9910 %s:%d',
-                            self.worker_id, delta,
-                            self._target.ip, self._target.port,
-                        )
-                else:
-                    logger.warning(
-                        'Worker "%s" AD9910 发送失败 delta=%+.6f',
-                        self.worker_id, delta,
-                    )
-                return ok
-            elif isinstance(self._target, RtmqTarget):
-                ok = await self._sender.adjust_delta(delta)
-                if ok:
-                    if not self._first_send_logged:
-                        self._first_send_logged = True
-                        logger.info(
-                            'Worker "%s" 首次反馈成功 → RTMQ %s:%d card=%d ch=%d delta=%+.6f',
-                            self.worker_id, self._target.ip, self._target.port,
-                            self._target.card_index, self._target.sbg_channel, delta,
-                        )
-                    else:
-                        logger.debug(
-                            'Worker "%s" delta=%+.6f → RTMQ %s:%d card=%d ch=%d',
-                            self.worker_id, delta,
-                            self._target.ip, self._target.port,
-                            self._target.card_index, self._target.sbg_channel,
-                        )
-                else:
-                    logger.warning(
-                        'Worker "%s" RTMQ 发送失败 delta=%+.6f',
-                        self.worker_id, delta,
-                    )
-                return ok
-            elif isinstance(self._target, DACTarget):
-                ok = await self._sender.adjust_delta(delta)
-                if ok:
-                    if not self._first_send_logged:
-                        self._first_send_logged = True
-                        logger.info(
-                            'Worker "%s" 首次反馈成功 → DAC %s:%d delta=%+.6f',
-                            self.worker_id, self._target.ip, self._target.port, delta,
-                        )
-                    else:
-                        logger.debug(
-                            'Worker "%s" delta=%+.6f → DAC %s:%d',
-                            self.worker_id, delta, self._target.ip, self._target.port,
-                        )
-                else:
-                    logger.warning(
-                        'Worker "%s" DAC 发送失败 delta=%+.6f',
-                        self.worker_id, delta,
-                    )
-                return ok
-        except Exception as e:
-            logger.error(
-                'Worker "%s" 发送异常: %s', self.worker_id, e, exc_info=True,
-            )
+            ok = await self._sender.adjust_delta(delta)
+        except Exception:
+            logger.exception('Worker "%s" 发送异常', self.worker_id)
             return False
-        return False
+        if not self._can_write():
+            return False
+        name = type(target).__name__.removesuffix("Target").upper()
+        if not ok:
+            logger.warning('Worker "%s" %s 发送失败 delta=%+.6f', self.worker_id, name, delta)
+            return False
+        if not self._first_send_logged:
+            self._first_send_logged = True
+            logger.info('Worker "%s" 首次反馈成功 → %s %s:%d delta=%+.6f',
+                        self.worker_id, name, target.ip, target.port, delta)
+        else:
+            logger.debug('Worker "%s" delta=%+.6f → %s %s:%d',
+                         self.worker_id, delta, name, target.ip, target.port)
+        return True
 
-    def _check_error_trend(self):
+    def _check_error_trend(self, sent_error):
         """
         误差趋势检测 (功能2): 每 trend_window 次成功反馈检查一次,
         若 |末误差| > |首误差| (误差不降反增) → 暂停 worker 并记录原因。
@@ -431,7 +583,7 @@ class FeedbackWorker:
         pid_cfg = self._config.pid_config
         if pid_cfg.trend_window <= 0:
             return
-        self._trend_errors.append(self._last_error)
+        self._trend_errors.append(sent_error)
         if len(self._trend_errors) < pid_cfg.trend_window:
             return
         first, last = self._trend_errors[0], self._trend_errors[-1]
@@ -441,7 +593,7 @@ class FeedbackWorker:
                 f"误差趋势变差: |误差| {abs(first):.4f} → {abs(last):.4f} "
                 f"({pid_cfg.trend_window} 次反馈后不降反增)"
             )
-            self._status = SlotStatus.PAUSED
+            self._suspend(self._stop_reason)
             logger.warning(
                 'FeedbackWorker "%s" 已自动暂停: %s',
                 self.worker_id, self._stop_reason,
@@ -457,10 +609,12 @@ class FeedbackWorker:
         if self._target is None:
             return None
 
+        options = {"write_allowed": self._can_write} if self._device_status else {}
         try:
             if isinstance(self._target, Ad9910Target):
                 from scope.io.ad9910_sender import Ad9910Sender  # noqa: F811
                 return Ad9910Sender(
+                    **options,
                     ip=self._target.ip,
                     port=self._target.port,
                     device_id=self._target.device_id,
@@ -470,6 +624,7 @@ class FeedbackWorker:
             if isinstance(self._target, RtmqTarget):
                 from scope.io.rtmq_sender import RtmqSender
                 return RtmqSender(
+                    **options,
                     ip=self._target.ip,
                     port=self._target.port,
                     card_index=self._target.card_index,
@@ -479,6 +634,7 @@ class FeedbackWorker:
             if isinstance(self._target, DACTarget):
                 from scope.io.dac_sender import DACMapping, DACSender
                 return DACSender(
+                    **options,
                     ip=self._target.ip,
                     port=self._target.port,
                     mapping=DACMapping(scale=self._target.scale),

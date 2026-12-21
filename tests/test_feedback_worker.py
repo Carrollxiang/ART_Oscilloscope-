@@ -27,55 +27,31 @@ def worker(worker_cfg):
 
 # ── 初始化 ─────────────────────────────────────────────────────
 
-class TestWorkerInit:
-    async def test_init(self, worker):
-        """初始化配置正确"""
-        assert worker.worker_id == "test-worker"
-        assert worker.measurement_key == "CH1_vpp"
-        assert worker.status == SlotStatus.IDLE
-
-    async def test_init_with_target_none(self, worker_cfg):
-        """target 默认为 None"""
-        w = FeedbackWorker(worker_cfg)
-        assert w._target is None
-
 
 # ── 生命周期 ───────────────────────────────────────────────────
 
 class TestWorkerLifecycle:
-    async def test_start(self, worker):
-        """start 后状态变为 RUNNING"""
-        await worker.start()
-        assert worker.status == SlotStatus.RUNNING
 
-    async def test_stop(self, worker):
-        """stop 后状态变为 IDLE"""
-        await worker.start()
-        await worker.stop()
-        assert worker.status == SlotStatus.IDLE
 
     async def test_start_stop_twice(self, worker):
         """重复 start/stop 不报错"""
-        await worker.start()
-        await worker.stop()
-        await worker.start()
-        assert worker.status == SlotStatus.RUNNING
-        await worker.stop()
+        assert worker.status == SlotStatus.IDLE
+        for _ in range(2):
+            await worker.start()
+            assert worker.status == SlotStatus.RUNNING
+            await worker.stop()
+            assert worker.status == SlotStatus.IDLE
 
 
 # ── 暂停/恢复 ─────────────────────────────────────────────────
 
 class TestWorkerPauseResume:
-    async def test_pause(self, worker):
-        """pause 后状态变为 PAUSED"""
-        await worker.start()
-        await worker.pause()
-        assert worker.status == SlotStatus.PAUSED
 
     async def test_resume(self, worker):
         """resume 后恢复 RUNNING"""
         await worker.start()
         await worker.pause()
+        assert worker.status == SlotStatus.PAUSED
         await worker.resume()
         assert worker.status == SlotStatus.RUNNING
 
@@ -94,11 +70,6 @@ class TestWorkerPauseResume:
 # ── process ────────────────────────────────────────────────────
 
 class TestWorkerProcess:
-    async def test_process_running(self, worker):
-        """RUNNING 状态下调用 PID 计算"""
-        await worker.start()
-        # 只验证不抛异常
-        await worker.process(3.0)
 
     async def test_process_paused(self, worker):
         """PAUSED 状态: 刷新订阅值, 但不执行 PID 计算与发送"""
@@ -114,6 +85,7 @@ class TestWorkerProcess:
             return True
         s = type("S", (), {})()
         s.adjust_delta = ok_send
+        s.close = AsyncMock()
         w._sender = s
 
         await w.start()
@@ -133,14 +105,6 @@ class TestWorkerProcess:
         await worker.process(3.0)
         assert worker.last_value == 3.0
         assert worker.frames_processed == 0
-
-    async def test_process_error_isolation(self, worker):
-        """异常处理不崩溃"""
-        await worker.start()
-        # 传入无效值（如 None 不会发生，但极端情况）
-        await worker.process(3.0)
-        # 能正常继续
-        await worker.process(3.1)
 
 
 # ── PID 集成 ──────────────────────────────────────────────────
@@ -192,8 +156,9 @@ class TestWorkerTarget:
                 device_id=0x0D11,
                 profile=0,
             )
-            assert w._sender is not None
+            assert w._sender is MockSender.return_value
             await w.stop()
+            MockSender.return_value.close.assert_awaited_once()
 
     async def test_start_without_target_no_sender(self, worker):
         """无 target 时不创建 sender"""
@@ -201,25 +166,6 @@ class TestWorkerTarget:
         assert worker._sender is None
         await worker.stop()
 
-    async def test_stop_closes_sender(self, worker_cfg):
-        """stop 时关闭 sender"""
-        from scope.io.feedback_worker import Ad9910Target
-
-        cfg = FeedbackConfig(
-            worker_id="test",
-            measurement_key="CH1_vpp",
-            pid_config=PidConfig(preset_value=3.3),
-            target=Ad9910Target(ip="10.0.0.1", port=3251),
-        )
-        with patch("scope.io.ad9910_sender.Ad9910Sender") as MockSender:
-            mock_instance = MagicMock()
-            mock_instance.close = AsyncMock()
-            MockSender.return_value = mock_instance
-
-            w = FeedbackWorker(cfg)
-            await w.start()
-            await w.stop()
-            mock_instance.close.assert_called_once()
 
     async def test_process_with_ad9910_calls_send(self, worker_cfg):
         """RUNNING + AD9910 target 时 process 调用 sender.adjust_delta"""
@@ -320,6 +266,8 @@ class TestTargetSerialization:
         assert d["port"] == 3251
         assert d["device_id"] == 0x0D11
         assert d["profile"] == 1
+        from scope.io.feedback_worker import target_from_dict
+        assert target_from_dict(d) == t
 
     def test_target_from_dict_ad9910(self):
         from scope.io.feedback_worker import Ad9910Target, target_from_dict
@@ -340,6 +288,8 @@ class TestTargetSerialization:
         assert d == {
             "ip": "192.168.1.58", "port": 18863, "scale": 1.5, "type": "DACTarget",
         }
+        from scope.io.feedback_worker import target_from_dict
+        assert target_from_dict(d) == t
 
     def test_target_from_dict_dac(self):
         from scope.io.feedback_worker import DACTarget, target_from_dict
@@ -364,28 +314,6 @@ class TestTargetSerialization:
         from scope.io.feedback_worker import target_from_dict
         d = {"type": "UnknownTarget", "ip": "10.0.0.1"}
         assert target_from_dict(d) is None
-
-    def test_target_roundtrip(self):
-        from scope.io.feedback_worker import (
-            Ad9910Target,
-            target_from_dict,
-            target_to_dict,
-        )
-
-        t = Ad9910Target(ip="10.0.0.1", port=3251, device_id=0x0D11, profile=1)
-        d = target_to_dict(t)
-        t2 = target_from_dict(d)
-        assert t == t2
-
-    def test_target_roundtrip_dac(self):
-        from scope.io.feedback_worker import (
-            DACTarget,
-            target_from_dict,
-            target_to_dict,
-        )
-
-        t = DACTarget(ip="192.168.1.58", port=18863, scale=3.5)
-        assert target_from_dict(target_to_dict(t)) == t
 
 
 # ── 发送失败冷却 / in-flight 防重叠 ─────────────────────────────
@@ -653,3 +581,19 @@ class TestErrorTrend:
         for v in (3.2, 3.1, 3.0, 2.9, 2.8, 2.7, 2.6):
             await w.process(v)
         assert w.status == SlotStatus.RUNNING, "禁用时应持续运行"
+
+
+@pytest.mark.parametrize("entry", ["offer", "process"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+async def test_nonfinite_input_rejected_at_each_public_entry(worker, entry, value):
+    await worker.start()
+    try:
+        if entry == "offer":
+            worker.offer(value)
+        else:
+            await worker.process(value)
+        assert worker.status == SlotStatus.PAUSED
+        assert worker.frames_processed == 0
+        assert worker._pending is None
+    finally:
+        await worker.stop()

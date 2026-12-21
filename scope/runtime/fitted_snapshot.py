@@ -21,6 +21,19 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 
+@dataclass(frozen=True)
+class PlateauQuality:
+    """同一原始切片的诊断信息。超限仅告警，不撤销有效反馈值。"""
+
+    mean: float
+    vpp: float
+    limit: float
+    sample_count: int
+    start_ms: float
+    end_ms: float
+    exceeded: bool
+
+
 @dataclass
 class FittedSnapshot:
     """MeasurementProcessor 产出 — 测量结果快照，不含原始波形。"""
@@ -35,8 +48,13 @@ class FittedSnapshot:
     invalid_reasons: dict[str, str] = field(default_factory=dict)
 
     # 元信息
-    timestamp: float = field(default_factory=time.monotonic)
+    timestamp: float = field(default_factory=time.perf_counter)
     pipeline_latency_ms: float = 0.0
+    source: str = "unknown"
+    device_generation: int = 0
+    acquired_at: float = field(default_factory=time.perf_counter)
+    measurement_revision: int = 0
+    plateau_quality: dict[str, PlateauQuality] = field(default_factory=dict)
 
     def get(self, key: str) -> Optional[float]:
         """

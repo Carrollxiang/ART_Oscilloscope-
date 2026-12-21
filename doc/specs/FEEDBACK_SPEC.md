@@ -4,21 +4,41 @@ status: active
 scope: feedback.contract
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-10-05"
-applies_to: ART Oscilloscope v0.9.3
+last_verified: "2026-12-21"
+applies_to: master@9f6e579 plus 2026-12-21 working tree including bounded hardware recovery and plateau diagnostics
 source: project-maintained
-source_commit: c283021c01601d59bee7478596f860049da78ba8
+source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 ---
 
 # 反馈系统规范
 
 本规范描述 Worker 架构、v0.9.2 比值反馈及 v0.9.3 的 DAC 读取行为。核对依据是 [FeedbackManager](../../scope/io/feedback_manager.py)、[FeedbackWorker](../../scope/io/feedback_worker.py)、[PidController](../../scope/runtime/pid_controller.py) 与 sender 实现；代码/测试状态见 [NOW](../current/NOW.md)。
 
-2026-11-16 按上述提交的实现与离线回归补入比值测量、无效输入与 DAC 读取回退相关增量；原有硬件证据未刷新。
+本次核对覆盖 `9f6e579` 之上的设备、测量、反馈和验收流程工作树改动，证据限于离线验证。
+
+## 输入校验归属
+
+Worker 的公开 offer 和 process 各自拒绝非有限测量值。offer 的单槽邮箱只保存已验证数值，消费时通过私有 _process_value 处理，不重复验证未变化的数值。取得设备锁后的会话、测量版本、时效及执行前许可仍须复查，以覆盖等待期间的撤销。全部校验职责见[架构校验表](../project/ARCHITECTURE.md#校验职责与合并原则)。
+
+## 平台平均值诊断（首版仅告警）
+
+Mean 可配置 `plateau_check`、`plateau_abs_v`（V）、`plateau_rel`（比例）。未配置时检查关闭，容差编辑初值为 0.01 V 和 5%，仅为起始值，不代表硬件噪声标定。用户须主动启用并按实测调整。
+
+MeasurementProcessor 对同一窗口计算 Mean 与原始 Vpp，`Vpp > plateau_abs_v + plateau_rel * abs(Mean)` 为超限；等于阈值通过。超限信息进入 `frame.fitted.plateau_quality`，平均值仍进入有效测量集合，比值源继续有效。**首版超限不产生 invalid_reasons、不跳过 PID、不暂停或重置反馈**。UI 非模态弹窗明确提示“反馈继续运行”。现有设备健康、时效、误差、趋势保护保持适用，可能因各自条件暂停。
+
+启用检查的窗口必须完整覆盖指定范围，至少两个采样点且所有样本有限；窗口不完整、样本不足、非有限值或计算非有限仍为无效测量，走既有无效暂停路径。`end_ms=0` 保持到帧末尾的语义。窗口采用起点包含、终点不包含的采样切片，诊断包含实际采样范围和点数。
+
+后台测量线程写入 `logs/plateau.log`（UTF-8，每份约 2 MB，保留 3 份轮转备份），同时输出应用 warning；记录时间、tag、通道、帧号、设备代次、测量版本、实际窗口、Mean、Vpp、阈值、来源和采集时间。持续超限同 tag 每 5 秒最多记录一次，正常后再次超限立即记录；不是逐帧完整采集档案。日志创建失败会报告应用错误，采集继续。
+
+弹窗同 tag 最短间隔 30 秒，多个项目合并到一个可继续操作界面的窗口；关闭弹窗不更改反馈状态。UIBridge 对本次已取出的超限帧另行提醒，即使最终显示帧正常；超出有界队列留存范围的瞬时异常仍可能只留后台日志。
+
+平台平稳性通过不证明窗口位于正确平台。自动定位、统一平移和超限自动暂停均不属于首版。现场判断及待办见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)。
 
 ## 数据与命令
 
-Manager 持有一个 `frame.fitted` 订阅，每帧只调用一次 `as_flat_dict()`，按 worker.measurement_key 获取值，再用 asyncio.gather 并发分发。key 必须与 MeasurementSpec.tag 一致；分发时先查 invalid_reasons，命中则调用 report_invalid() 暂停对应 worker 并记录原因，该帧不调用 process()；其余缺失值不调用该 worker。Worker 被动接收值，不独立订阅总线。Manager 停止时移除共享订阅。
+Manager 共享一个 `frame.fitted` 订阅，按 `measurement_key == MeasurementSpec.tag` 分发。每个 worker 只有一个待处理普通值和一个按需运行的消费协程。新值覆盖未处理值时增加 `frames_coalesced`，有效读数和最近误差持续更新。相对误差超限另计入 `frames_skipped`。没有测量值也没有无效原因的 tag 本帧跳过。
+
+无效测量在入队前按已订阅 tag 锁存最新原因，普通帧淘汰不会清除保护。在 asyncio 线程中，Manager 让匹配的全部 worker 自动暂停并清空待处理值，其他通道独立运行。多个任务共享同一设备时按目标类型、IP、端口及 AD9910 device_id 或 RTMQ card_index 串行，DAC 按 IP 和端口串行。获得锁后才提取最新值和执行 PID，DAC 的读改写在同一锁内完成。锁只协调本进程的任务。
 
 UI、配置加载和 RPyC 通过共享 FeedbackControl 发布 `feedback.worker.command`，FeedbackCommandWorker 消费后调用 Manager；网络线程和 UI 不直接修改 worker。编号分配与发布有序，命令以 change_id 去重：
 
@@ -27,9 +47,18 @@ UI、配置加载和 RPyC 通过共享 FeedbackControl 发布 `feedback.worker.c
 | add | config: FeedbackConfig | 创建并启动 worker |
 | pause / resume / remove | worker_id | 暂停、恢复或停止并移除 |
 | update_pid | pid_config | 替换 PID 配置/控制器 |
-| set_setpoint | setpoint | 仅替换测量设定值并关闭该 worker 相对误差保护，保持运行状态 |
-| update_target | config 且 target 非空 | 更新目标并重建 sender |
-| load_batch | config_list | 批量恢复持久化配置 |
+| set_setpoint | setpoint | 只修改测量设定值，保留误差保护和运行状态 |
+| update_target | config 且 target 非空 | 撤销旧任务，使用新目标建立待确认任务 |
+| load_batch | config_list，界面恢复时携带 expected_measurement_revision | 校验规格版本和完整列表，整批替换，真实目标先暂停 |
+
+### 配置恢复与拒绝
+
+- 启动配置明确提供 `feedback_workers: []` 时使用空列表。只有缺少此字段才尝试项目默认列表。手动文件未提供该字段时不发送批量命令。
+- UI 等待本次测量请求成功，不依赖首帧或固定延时。在投递前若有另一份文件、更新的测量请求或手动反馈操作，取消旧恢复。若生产者未连接、测量失败或请求已被替代，反馈批次不进入队列。
+- 命令运行时，若有 `expected_measurement_revision`，必须与当前 `measurement.status.revision` 相同。批次须为列表，任务 ID 非空且不重复，测量 key 非空，PID 参数为有限数，窗口合法，目标类型与连接参数可解析。拒绝整批时保留原任务并返回失败原因。之前已经生效的测量改动仍有效，旧任务也可能因测量变化被暂停。
+- 成功时一次替换任务表，立即撤销旧任务许可并异步释放连接。同 ID 替换推进 `pid_revision`，防止旧编辑提交覆盖新配置。真实目标和缺少有效输入的任务保持暂停。恢复批次不会自动创建发送器。
+
+### 反馈配置与标识
 
 `FeedbackConfig` 包含 worker_id、measurement_key、pid_config 和可选 target。状态通过 `feedback.status` 快照发布，UI 从快照更新卡片。
 
@@ -37,31 +66,35 @@ UI、配置加载和 RPyC 通过共享 FeedbackControl 发布 `feedback.worker.c
 
 ## 生命周期与保护
 
-- start：设为 running，重置 PID、错误趋势和计数，建立 sender 对象。
-- pause：设为 paused，保留 PID 状态。Manager 仍将测量值分发给 paused worker，刷新 last_value / last_error；不执行 PID 或发送。
-- resume：恢复 running，清除自动暂停原因与趋势窗口。
-- stop/remove：设为 idle，关闭 sender 并释放连接池引用。
+- 无目标的任务可以在模拟模式运行和计算 PID。真实目标要求健康 ART、用户启用、匹配的帧来源与代次、有效的输入定义和采集时间。显式模拟不会创建新的反馈发送器或启动目标探测。硬件失败后保持 ART 故障状态，自动重连一次，失败后等待人工处理，不生成模拟帧。在模拟期间点「恢复」会被拒绝。
+- 健康 ART 上直接新增任务可运行。从文件或启动配置恢复的真实目标、换目标后的任务默认暂停。设备重建、故障、重新触发失败或退出即撤销许可。自动重连后只有当前新会话有效帧才能恢复采集健康，恢复健康后仍由本地操作员核对并手动恢复真实输出。
+- `DeviceManager` 在停旧设备前发布 `reconfiguring`。成功应用和恢复原配置都会产生新代次，均需手动恢复真实输出。应用回执不授予输出许可。读取失败后，仅重建 Task 无法恢复设备健康状态，还须成功读到数据。队列拒绝、预检不通过和独立通讯测试本身不会改变设备代次。测试帧不会送入反馈。
+- ART 采集超时进入 `stalled`，无新帧时也暂停真实任务。设备换代清掉旧读数与待处理值，纯显示任务只接受当前代次的数据。普通健康通知不能解锁。静默断流进入统一的一次重连；旧会话的迟到帧不能清除故障。新恢复会话的有效帧只恢复采集显示。若状态队列跳过了中间的断流通知，代次变化仍会撤销输出许可。正常触发等待的判定见 [静默断流保护](../project/ARCHITECTURE.md#采集静默断流保护)。
+- `FittedSnapshot.acquired_at` 随最新测量值一起传递。分发、取得发送锁后计算 PID 前，以及 AD9910、RTMQ、DAC 写入前都检查时效。有效窗口为 `acquired_at <= now < acquired_at + silence_timeout_s`。过期数据不因后续心跳或等待触发而续期。
+- `measurement.status` 与 `frame.fitted.measurement_revision` 共同约束输入。移除 tag 会暂停相关任务，缺失期间拒绝恢复。修改定义或改变比值源时清除受影响任务的缓存、趋势与 PID 历史，真实输出需手动恢复。删除后重新添加同一 tag 也要重新确认。写入前核对本次计算使用的 tag 版本，其他测量项的编辑不撤销无关任务的许可。
+- 暂停清除待处理值，继续刷新有效读数。恢复清空原因和趋势窗口，设备代次与测量定义均未变化时保留 PID 历史，跨代次重置 PID。只接受恢复后到达的新帧，边界时间相同也拒绝。
+- 移除、重载或换目标先使旧任务 idle，命令回执确认状态切换。后台等待已有调用收尾后释放 sender 和池引用。Manager 停止时移除订阅并等待回收。禁止用逐帧取消中断运行中的同步 RPC。
+- 写操作开始前再次核对许可，覆盖连接池等待、DAC 读取和 executor 排队期间的状态变化。已经发出的调用可能完成。暂停、改值或更换目标前的在途结果不能改变新趋势窗口。成功发送按产生该调整量时的误差计入趋势。
+
 - `_processing` 防止重入发送；发送失败或异常后冷却 5 秒，再有数据才会继续尝试。
 - 当 max_error_ratio>0 且目标绝对值>1e-9，单帧相对误差超限则跳过并增加 frames_skipped；目标接近零时不执行此相对保护。
 - 每 trend_window 次成功反馈比较窗口首末误差绝对值，末误差增大则自动暂停。trend_window=0 禁用；等待人工恢复，不自动恢复。
 
-## RPyC 测量设定值控制（2026-12-03 功能增量）
+## RPyC 测量设定值控制
 
-示波器默认在 `0.0.0.0:18864` 开启 [FeedbackRpycServer](../../scope/io/feedback_rpyc_server.py)。提供 `list_feedback_workers()`、`get_feedback_worker(worker_id)`、`set_feedback_setpoint(worker_id, value)`，不提供远程暂停、创建、删除或文件保存接口。查询在 asyncio 运行线程生成独立字典/列表快照，修改通过 EventBus；网络线程等待回执，Qt UI 和反馈处理不等待网络线程。启动与客户端示例见 [RPyC 指南](../guides/FEEDBACK_RPYC.md)。
+[FeedbackRpycServer](../../scope/io/feedback_rpyc_server.py) 默认监听 `127.0.0.1:18864`，本机默认只读。非回环监听需双向 TLS。查询提供 `list_feedback_workers()`、`get_feedback_worker(worker_id)`，在 asyncio 线程生成独立快照。写操作 `set_feedback_setpoint(worker_id, value, token)` 需要通过令牌校验和 worker 范围检查，再经 EventBus 提交。无远程恢复、创建、删除、修改保护或文件保存接口。具体环境变量、迁移示例及拒绝原因见 [RPyC 指南](../guides/FEEDBACK_RPYC.md)。
 
-`value` 是 `PidConfig.preset_value`，单位跟随测量项：电压测量为 V，比值为无量纲；不是 DAC 输出电压。接受有限实数（含负值），拒绝 bool、字符串、None、NaN、无穷大及不能转换为有限 float 的值，不套用 DAC 的 0–5 V 限制。
-
-- 在一次无挂起的运行线程操作中，将 preset_value 改为新值，并将该 worker 的 max_error_ratio 设为 0。后者持续关闭，直到后续显式修改配置。
-- 设定值变化时重建 PID 控制器并清空趋势窗口；其他 PID 参数保持。相同设定值只关闭保护，不清空历史；两项都无变化则 changed=false。
+- worker_id 必须为非空字符串，value 必须为有限实数，拒绝布尔值。写令牌不进入命令、回执或日志。写入审计包含来源、worker、请求编号、原值、请求值和结果，时间由日志格式提供。
+- 设定值变化时重建 PID 控制器并清空待处理值和趋势窗口。其他 PID 参数包含 max_error_ratio 全部保留。同值请求返回 changed=false，保留 PID 历史和版本。误差阈值只由本地 PID 配置修改。
 - 保持 RUNNING / PAUSED / IDLE、暂停原因、sender、设备定位、计数和发送失败冷却；last_error 用最新目标与最近测量值重新计算，没有测量时为 None。
 - 保留输出/积分限幅、无效测量暂停及趋势保护。目标变化不会自动恢复已暂停 worker，也不保证大范围切换一定收敛。
 - pid_revision 在 PID 配置实际更新时递增。正在等待的旧设备发送允许完成；其完成结果不能加入新版本的趋势窗口。成功回执不是旧指令撤回或物理稳定确认。
 - RPyC 成功结果含 ok、request_id、worker_id、previous_value、preset_value、max_error_ratio、status、changed；请求按实际执行顺序生效，后执行者覆盖先执行者。
 - 非法值、worker 不存在、队列满、执行异常和退出有失败回执。默认等待 3 秒；超时返回 error=timeout、outcome=unknown，不取消、不自动重试。退出先关闭入口和待处理回执，再停止命令消费者和运行线程；断开中的客户端也可能收到连接关闭异常。
-- UI 状态经 feedback.status → UIBridge 独立定时器同步；打开编辑窗口期间发生 PID 更新会提示重开，提交也携带 expected_pid_revision，拒绝尚未显示到 UI 的并发旧配置覆盖。
-- 不自动写配置文件；原有保存操作将新的 preset_value 和 max_error_ratio=0 一并保存，未保存则重启仍使用此前文件。
+- UI 状态经 feedback.status → UIBridge 的 Qt 定时器同步；打开编辑窗口期间发生 PID 更新会提示重开，提交也携带 expected_pid_revision，拒绝尚未显示到 UI 的并发旧配置覆盖。
+- 不自动写配置文件；原有保存操作将新的 preset_value 和原有保护参数一并保存，未保存则重启仍使用此前文件。
 
-服务关闭用 `--no-rpyc`，地址和端口用 `--rpyc-host` / `--rpyc-port`。服务在运行任务就绪后启动；启动时自动加载 worker 仍有原来的延迟，客户端以查询结果为准。端口绑定失败会明确记错误，本地示波器继续运行。只开放上述 exposed 方法，禁止公开/任意属性访问、远程 setattr/delattr 和 pickle，不启用网络自动发现。
+服务关闭用 `--no-rpyc`，地址和端口用 `--rpyc-host` / `--rpyc-port`。服务启动与界面恢复批次异步进行。测量回执和反馈批次生效前，客户端可能读到空列表，请以实际查询结果为准。端口绑定失败会明确记错误，本地示波器继续运行。只开放上述 exposed 方法，禁止公开/任意属性访问、远程 setattr/delattr 和 pickle，不启用网络自动发现。
 
 ## PID 数学
 
@@ -98,10 +131,10 @@ Manager 将无效原因交给 `FeedbackWorker.report_invalid()`：RUNNING 转为
 
 ## 连接池与持久化
 
-[RpycConnectionPool / ConnectionPoolManager](../../scope/io/rpyc_pool.py) 按 ip/port 共享池、引用计数，最后引用释放时关闭；max_size 限制连接数，min_size 与 idle_timeout 尚未实现保底和回收。同步建连/RPC 放到 executor。发送返回成功表示调用路径成功，不等于物理闭环验收。
+[RpycConnectionPool / ConnectionPoolManager](../../scope/io/rpyc_pool.py) 按 ip/port 共享池、引用计数，最后引用释放时关闭；max_size 限制连接数，min_size 与 idle_timeout 尚未实现保底和回收。同步建连、探活、响应解析及关闭在 executor 内完成，池锁内只操作借还状态，连接级超时不修改全局 socket 默认值。发送返回成功表示调用路径成功，不等于物理闭环验收。
 
 目标显式用 target_to_dict / target_from_dict 转换，JSON 中包含类型标记 Ad9910Target / RtmqTarget / DACTarget。Manager 的 get_config/load_config 显式处理 PidConfig、target 和 worker 配置，ConfigManager 使用 feedback_workers 字段保存，恢复通过 load_batch 命令路径应用。
 
 ## 验证入口
 
-现有测试：[PID](../../tests/test_pid_controller.py)、[Worker](../../tests/test_feedback_worker.py)、[Manager](../../tests/test_feedback_manager.py)、[命令](../../tests/test_feedback_command_worker.py)、[反馈面板](../../tests/test_feedback_panel.py)、[AD9910](../../tests/test_ad9910_sender.py)、[RTMQ](../../tests/test_rtmq_sender.py)、[DAC](../../tests/test_dac_sender.py)、[连接池](../../tests/test_rpyc_pool.py)。新增 [比值测量回归](../../tests/test_ratio_measurement.py) 覆盖同帧计算、分母保护与无效暂停，[测量面板回归](../../tests/test_measurement_panel.py) 覆盖比值控件、候选、配置往返及非 DAC 提示；DAC 回归包含读取回退解析。离线回归与实机证据分开见 [NOW](../current/NOW.md)；未完成事项只在 [待办](../status/ACTIVE_TODO.md) 维护。旧 Slot 方案见 [归档索引](../archive/INDEX.md)。
+[输出隔离](../../tests/test_feedback_safety.py)、[独立调度](../../tests/test_feedback_isolation.py)、[远程权限](../../tests/test_feedback_rpyc_server.py)、[PID](../../tests/test_pid_controller.py)、[Worker](../../tests/test_feedback_worker.py)、[Manager](../../tests/test_feedback_manager.py)、[命令](../../tests/test_feedback_command_worker.py)、[反馈面板](../../tests/test_feedback_panel.py)、[AD9910](../../tests/test_ad9910_sender.py)、[RTMQ](../../tests/test_rtmq_sender.py)、[DAC](../../tests/test_dac_sender.py)、[连接池](../../tests/test_rpyc_pool.py)。新增 [比值测量回归](../../tests/test_ratio_measurement.py) 覆盖同帧计算、分母保护与无效暂停，[测量面板回归](../../tests/test_measurement_panel.py) 覆盖比值控件、候选、配置往返及非 DAC 提示；DAC 回归包含读取回退解析。离线回归与实机证据分开见 [NOW](../current/NOW.md)；未完成事项只在 [待办](../status/ACTIVE_TODO.md) 维护。旧 Slot 方案见 [归档索引](../archive/INDEX.md)。

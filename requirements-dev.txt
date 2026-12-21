@@ -1,3 +1,4 @@
 # 测试
 pytest>=7.4
-pytest-asyncio>=0.21
+pytest-asyncio>=0.24
+trustme>=1.2,<2

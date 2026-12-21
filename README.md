@@ -4,10 +4,10 @@ status: active
 scope: repository.entry
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-03"
+last_verified: "2026-12-21"
 applies_to: repository documentation
 source: project-maintained
-source_commit: db3750c6f78b99b8196cf2d35dc0842339ed2792
+source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 ---
 
 # ART 数字示波器
@@ -26,8 +26,23 @@ source_commit: db3750c6f78b99b8196cf2d35dc0842339ed2792
 & .\.venv\Scripts\python.exe -m scope.main --mock
 ```
 
-`--mock` 使用模拟采集；反馈目标若配置真实 IP，仍可产生网络发送。离线试用时保持反馈目标为空。实际设备运行、环境安装与验证步骤见 [运行指南](doc/guides/ENVIRONMENT.md)。
+`--mock` 和硬件故障回退的模拟帧可用于显示和测量，禁止向真实反馈设备发送调整。启动或文件恢复的真实目标、换目标、重建或故障恢复后的反馈任务先暂停。核对采集来源、读数、设定值和目标设备后，在对应反馈卡片点「恢复」。显式 `--mock` 还会拒绝硬件配置和通讯测试。
 
-反馈测量设定值 RPyC 服务默认监听 `0.0.0.0:18864`，支持查询 worker 和修改目标值；`--no-rpyc` 可关闭。用法与回执语义见 [RPyC 指南](doc/guides/FEEDBACK_RPYC.md)。
+ART 采集进度超时时，状态栏提示「静默断流」，真实反馈暂停。当前会话恢复出帧后可继续查看数据，真实输出仍需手动恢复。测量面板会显示编辑、删除和加载的应用回执，趋势图按已生效的规格更新。
+
+设备页区分编辑草稿、命令回执和运行配置。硬件失败先记录日志并自动重连一次，再次失败后停止恢复并提示人工处理，不回退模拟器或自动重启。配置应用失败后的一次恢复使用原生效配置，新配置未应用。恢复采集后真实反馈仍需手动放行；设备页可使用最近生效配置重试连接。已连接 ART 时，通讯测试等待当前设备的新帧。详见 [运行指南](doc/guides/ENVIRONMENT.md#硬件错误与人工处理)。
+
+反馈 RPyC 默认在 `127.0.0.1:18864` 只读。写入需令牌和各 worker 的允许范围，跨主机需双向 TLS。远程改值保留误差保护。`--no-rpyc` 可关闭入站服务。迁移步骤见 [RPyC 指南](doc/guides/FEEDBACK_RPYC.md)。
 
 项目环境为仓库内 Windows venv 布局，解释器是 `.venv\Scripts\python.exe`（生产机实测 Python 3.10.0）；`pyproject.toml` 的包版本与文档功能里程碑独立，详见 [技术栈](doc/project/TECH_STACK.md)。
+
+## 离线回归与 ART 验收
+
+```powershell
+& .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group foundation
+& .\.venv\Scripts\python.exe -X utf8 -m scripts.art_acceptance --config .\config\default_config.json
+```
+
+上面分别运行基础模块的定向离线回归和配置预检，均不访问 ART。第二条命令使用项目配置演示计划输出。实机须使用已核对的专用配置，明确指定 `--hardware` 和新的证据文件。操作步骤、报告复核与人工记录模板见 [ART 采集验收](doc/guides/ART_ACCEPTANCE.md)。
+
+回归按[功能分类](doc/guides/REGRESSION_TESTS.md)优先定向执行；全量回归须先说明理由与范围，并取得用户明确授权。

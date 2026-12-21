@@ -23,13 +23,15 @@ class RawFrame:
         sequence_num: 帧序号，单调递增
         data: 原始数据，shape=(n_channels, n_samples)，dtype=float32
         sample_rate: 采样率 (Hz)
-        timestamp: 采集完成时间戳 (time.monotonic)
+        timestamp: 采集完成时间戳 (time.perf_counter)
     """
     
     sequence_num: int
     data: np.ndarray
     sample_rate: float
-    timestamp: float = field(default_factory=time.monotonic)
+    timestamp: float = field(default_factory=time.perf_counter)
+    source: str = "unknown"
+    device_generation: int = 0
     
     @property
     def n_channels(self) -> int:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Optional
+from typing import Callable, Optional
 
 import rpyc
 
@@ -35,7 +35,9 @@ class RtmqSender:
         card_index: int = 0,
         sbg_channel: int = 0,
         pool_config: Optional[PoolConfig] = None,
+        *, write_allowed: Optional[Callable[[], bool]] = None,
     ):
+        self._write_allowed = write_allowed
         self._ip = ip
         self._port = port
         self._card_index = card_index
@@ -109,9 +111,11 @@ class RtmqSender:
           - conn.root.set_sideband(card_index, sbg_channel, value)
         """
         loop = asyncio.get_running_loop()
-        await loop.run_in_executor(
-            None,
-            lambda: conn.root.set_sideband(
-                self._card_index, self._sbg_channel, value,
-            ),
-        )
+
+        def write():
+            method = conn.root.set_sideband
+            if self._write_allowed and not self._write_allowed():
+                raise PermissionError("反馈输出许可已撤销")
+            method(self._card_index, self._sbg_channel, value)
+
+        await loop.run_in_executor(None, write)

@@ -28,7 +28,7 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 import rpyc
 
@@ -98,7 +98,9 @@ class DACSender:
         mapping: Optional[DACMapping] = None,
         use_set_ab: bool = True,
         pool_config: Optional[PoolConfig] = None,
+        *, write_allowed: Optional[Callable[[], bool]] = None,
     ):
+        self._write_allowed = write_allowed
         self._ip = ip
         self._port = port
         self._mapping = mapping or DACMapping()
@@ -149,13 +151,12 @@ class DACSender:
         try:
             conn = await self._pool.acquire()
             try:
-                resp = await self._call_read(conn)
+                return await self._call_read(conn)
             finally:
                 await self._pool.release(conn)
         except Exception as e:
             logger.error("DAC read 失败 %s:%d: %s", self._ip, self._port, e)
             return None
-        return self._parse_read(resp)
 
     async def set_voltage(self, volt: float) -> bool:
         """
@@ -221,7 +222,8 @@ class DACSender:
         服务端: conn.root.read() → dict (含 b_voltage, 单位 V)
         """
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, conn.root.read)
+        # root、read 及响应可能都是 RPyC 代理，解析也在 executor 和借用期内完成。
+        return await loop.run_in_executor(None, lambda: self._parse_read(conn.root.read()))
 
     async def _call_set(self, conn: rpyc.Connection, volt: float):
         """
@@ -232,14 +234,17 @@ class DACSender:
           - conn.root.set_b(b)      → 仅设置 B 通道 (use_set_ab=False)
         """
         loop = asyncio.get_running_loop()
-        if self._use_set_ab:
-            await loop.run_in_executor(
-                None, lambda: conn.root.set_ab(A_VOLTAGE, volt),
-            )
-        else:
-            await loop.run_in_executor(
-                None, lambda: conn.root.set_b(volt),
-            )
+
+        def write():
+            method = conn.root.set_ab if self._use_set_ab else conn.root.set_b
+            if self._write_allowed and not self._write_allowed():
+                raise PermissionError("反馈输出许可已撤销")
+            if self._use_set_ab:
+                method(A_VOLTAGE, volt)
+            else:
+                method(volt)
+
+        await loop.run_in_executor(None, write)
 
     # ── 响应解析 ────────────────────────────────────────────────
 

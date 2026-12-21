@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PyQt6.QtWidgets import QApplication, QWidget
 
-from scope.runtime import EventBus, FittedSnapshot
+from scope.runtime import EventBus, FittedSnapshot, MeasurementConfigWorker, MeasurementProcessor
 from scope.ui.panels.measurement_panel import MeasurementPanel
 
 
@@ -47,6 +47,7 @@ class TestRatioRowMode:
         row = panel.add_row(name="r", meas_key="Ratio")
         assert row.is_ratio()
         assert not row.channel_combo.isEnabled()
+        assert row.channel_combo.isHidden()
         assert row.start_spin.isHidden()
         assert row.end_spin.isHidden()
         assert not row.ratio_num_combo.isHidden()
@@ -66,7 +67,9 @@ class TestRatioRowMode:
 class TestRatioCandidates:
     def test_candidates_are_scalar_rows_only(self, panel):
         ratio_row = panel.add_row(name="r", meas_key="Ratio")
+        before = ratio_row.ratio_num_combo.count()
         extra = panel.add_row(name="extra", channel="CH3", meas_key="Mean")
+        assert ratio_row.ratio_num_combo.count() == before + 1
 
         tags = [ratio_row.ratio_num_combo.itemData(i)
                 for i in range(ratio_row.ratio_num_combo.count())]
@@ -74,14 +77,6 @@ class TestRatioCandidates:
         # 比值行自身不在候选内
         assert ratio_row.stable_tag not in tags
 
-    def test_new_scalar_row_appears_in_candidates(self, panel):
-        ratio_row = panel.add_row(name="r", meas_key="Ratio")
-        before = ratio_row.ratio_num_combo.count()
-        new_row = panel.add_row(name="CH4_mean", channel="CH4", meas_key="Mean")
-        assert ratio_row.ratio_num_combo.count() == before + 1
-        tags = [ratio_row.ratio_num_combo.itemData(i)
-                for i in range(ratio_row.ratio_num_combo.count())]
-        assert new_row.stable_tag in tags
 
     def test_missing_source_kept_and_marked(self, panel):
         row = panel.add_row(name="r", meas_key="Ratio",
@@ -93,20 +88,14 @@ class TestRatioCandidates:
 # ── 配置读/写 ────────────────────────────────────────────────────
 
 class TestRatioConfig:
-    def test_get_measurement_specs_exports_ratio_fields(self, panel):
-        row = panel.add_row(name="r", meas_key="Ratio",
-                            numerator_tag="m1", denominator_tag="m2")
-        item = next(s for s in panel.get_measurement_specs()
-                    if s["tag"] == row.stable_tag)
-        assert item["feature"] == "Ratio"
-        assert item["numerator_tag"] == "m1"
-        assert item["denominator_tag"] == "m2"
 
     def test_config_roundtrip(self, panel):
         row = panel.add_row(name="", meas_key="Ratio",
                             numerator_tag="m1", denominator_tag="m2")
         tag = row.stable_tag
         exported = panel.get_measurement_specs()
+        item = next(s for s in exported if s["tag"] == tag)
+        assert (item["feature"], item["numerator_tag"], item["denominator_tag"]) == ("Ratio", "m1", "m2")
 
         panel.set_config(exported)
 
@@ -132,15 +121,6 @@ class TestRatioConfig:
 # ── 运行时 spec 转换 ─────────────────────────────────────────────
 
 class TestRuntimeSpecConversion:
-    def test_ratio_item_converted(self):
-        spec = MeasurementPanel._runtime_spec_from_item({
-            "tag": "m9", "channel": 0, "feature": "Ratio",
-            "start_ms": 0.0, "end_ms": 500.0,
-            "numerator_tag": "m1", "denominator_tag": "m2",
-        })
-        assert spec is not None
-        assert spec.is_ratio()
-        assert (spec.numerator_tag, spec.denominator_tag) == ("m1", "m2")
 
     def test_incomplete_ratio_item_skipped(self):
         spec = MeasurementPanel._runtime_spec_from_item({
@@ -152,9 +132,11 @@ class TestRuntimeSpecConversion:
     def test_publish_includes_completed_ratio(self, qt_app):
         bus = EventBus()
         bus.register_topic("measurement.specs.changed", maxsize=16)
+        bus.register_topic("frame.raw")
+        worker = MeasurementConfigWorker(bus, MeasurementProcessor(bus))
         queue = bus.subscribe("measurement.specs.changed")
         parent = QWidget()
-        panel = MeasurementPanel(parent, event_bus=bus,
+        panel = MeasurementPanel(parent, event_bus=bus, measurement_control=worker.control,
                                  initial_measurements=list(BASE_MEASUREMENTS))
         row = panel.add_row(name="", meas_key="Ratio",
                             numerator_tag="m1", denominator_tag="m2",
@@ -171,20 +153,16 @@ class TestRuntimeSpecConversion:
         specs = {s.tag: s for s in change.specs}
         assert row.stable_tag in specs
         assert specs[row.stable_tag].is_ratio()
+        assert (specs[row.stable_tag].numerator_tag, specs[row.stable_tag].denominator_tag) == ("m1", "m2")
+        worker._consume()
+        assert change.completion.result(timeout=1).ok
+        worker.stop()
         parent.deleteLater()
 
 
 # ── 值显示 ───────────────────────────────────────────────────────
 
 class TestRatioValueDisplay:
-    def test_invalid_reason_displayed(self, panel):
-        row = panel.add_row(name="r", meas_key="Ratio",
-                            numerator_tag="m1", denominator_tag="m2")
-        panel.update_from_fitted(
-            FittedSnapshot(invalid_reasons={row.stable_tag: "分母接近 0 (0)"})
-        )
-        assert "无效" in row.value_label.text()
-        assert "分母接近 0" in row.value_label.toolTip()
 
     def test_valid_value_clears_invalid(self, panel):
         row = panel.add_row(name="r", meas_key="Ratio",
@@ -192,6 +170,8 @@ class TestRatioValueDisplay:
         panel.update_from_fitted(
             FittedSnapshot(invalid_reasons={row.stable_tag: "分母接近 0"})
         )
+        assert "无效" in row.value_label.text()
+        assert "分母接近 0" in row.value_label.toolTip()
         panel.update_from_fitted(
             FittedSnapshot(event_measurements={row.stable_tag: 2.5})
         )
@@ -287,6 +267,16 @@ class TestRatioSelectionStability:
         assert row.get_numerator_tag() == "m2"
         assert "CH2_renamed" in row.ratio_num_combo.currentText()
 
-    def test_channel_column_hidden_for_ratio_row(self, panel):
-        row = panel.add_row(name="r", meas_key="Ratio")
-        assert row.channel_combo.isHidden()
+
+def test_standalone_panel_reports_unbound_controller_immediately(qt_app):
+    bus = EventBus()
+    bus.register_topic("measurement.specs.changed")
+    observer = bus.subscribe("measurement.specs.changed")
+    parent = QWidget()
+    panel = MeasurementPanel(parent, event_bus=bus, initial_measurements=list(BASE_MEASUREMENTS))
+    try:
+        assert panel._pending_change is None
+        assert "测量服务不可用" in panel.command_status.text()
+        assert not panel.retry_button.isHidden() and not observer.qsize
+    finally:
+        parent.deleteLater()

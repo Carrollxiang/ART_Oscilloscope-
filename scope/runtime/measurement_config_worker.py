@@ -1,85 +1,131 @@
-"""
-MeasurementConfigWorker — 消费 measurement.specs.changed 控制面事件。
-
-将 UI 发布的 MeasurementSpec 快照应用到 MeasurementProcessor。
-"""
+"""合并有序的测量替换与删除命令，向处理器提交完整规格。"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Optional
+import math
+import threading
 
 from .event_bus import EventBus
 from .measurement_change import MeasurementSpecsChanged
+from .measurement_control import MeasurementControl
 from .measurement_processor import MeasurementProcessor
+from .measurement_spec import MeasurementSpec
 
 logger = logging.getLogger(__name__)
 
 
 class MeasurementConfigWorker:
-    """测量规格配置 Worker。"""
-
     def __init__(self, event_bus: EventBus, processor: MeasurementProcessor):
-        self._queue = event_bus.subscribe("measurement.specs.changed")
+        self._bus = event_bus
+        self._queues = {"measurement.specs.changed": event_bus.subscribe("measurement.specs.changed")}
+        if "measurement.remove" in event_bus.topics:
+            self._queues["measurement.remove"] = event_bus.subscribe("measurement.remove")
+        self.control = MeasurementControl(event_bus, self._queues)
         self._processor = processor
-        self._running = False
-        self._last_change_id: Optional[int] = None
+        self._closed = threading.Event()
+        self._last_change_id = 0
         self._changes_received = 0
-        self._changes_applied = 0
         self._changes_skipped = 0
 
     @property
     def metrics(self) -> dict:
+        outcomes = self.control.outcomes
         return {
             "changes_received": self._changes_received,
-            "changes_applied": self._changes_applied,
+            "changes_applied": outcomes.get("applied", 0),
             "changes_skipped": self._changes_skipped,
-            "queue_size": self._queue.qsize,
+            "outcomes": outcomes,
+            "queue_size": sum(q.qsize for q in self._queues.values()),
         }
 
     async def run(self):
-        """在 asyncio loop 中运行，消费测量规格变更。"""
-        self._running = True
-        logger.info("MeasurementConfigWorker 已启动")
-        while self._running:
-            try:
-                change = self._queue.get_nowait()
-                if change is not None:
-                    self._changes_received += 1
-                    self._apply_change(change)
-                    await asyncio.sleep(0)
+        try:
+            while not self._closed.is_set():
+                self._consume()
+                await asyncio.sleep(0.02)
+        finally:
+            self.stop()
+
+    def _consume(self):
+        batch = []
+        for topic, queue in self._queues.items():
+            for change in queue.dequeue_all():
+                self._changes_received += 1
+                if not isinstance(change, MeasurementSpecsChanged):
+                    logger.warning("忽略无回执地址的测量命令 %s", topic)
+                    self._changes_skipped += 1
+                elif change.topic != topic or type(change.change_id) is not int or change.change_id < 1:
+                    self.control.finish(change, "invalid", "测量命令的主题或序号无效")
                 else:
-                    await asyncio.sleep(0.1)
-            except Exception as e:
-                logger.error(f"MeasurementConfigWorker 异常: {e}", exc_info=True)
-                await asyncio.sleep(0.2)
+                    batch.append(change)
+        # 读取两个队列之间可能又有新请求，下一轮仍用全局序号阻止回滚。
+        for change in sorted(batch, key=lambda command: command.change_id):
+            self._apply_change(change)
+
+    @staticmethod
+    def _validate(change: MeasurementSpecsChanged):
+        markers = change.skipped_tags
+        if not isinstance(change.removed_tag, str):
+            raise ValueError("移除标识必须是字符串")
+        if change.removed_tag:
+            markers = (*markers, change.removed_tag)
+        if any(not isinstance(tag, str) or not tag.strip() for tag in markers):
+            raise ValueError("移除或跳过的标识无效")
+        tags = set()
+        for spec in change.specs:
+            if not isinstance(spec, MeasurementSpec):
+                raise ValueError("需要 MeasurementSpec")
+            if not isinstance(spec.tag, str) or not spec.tag.strip():
+                raise ValueError("测量标识为空")
+            if spec.tag in tags:
+                raise ValueError(f"测量标识 {spec.tag} 重复")
+            if spec.feature.lower() not in ("vpp", "vmax", "vmin", "mean", "ratio"):
+                raise ValueError(f"{spec.tag} 的测量类型无效")
+            if type(spec.channel) is not int or not all(map(math.isfinite, (spec.start_ms, spec.end_ms))):
+                raise ValueError(f"{spec.tag} 的通道或时间窗无效")
+            if not isinstance(spec.numerator_tag, str) or not isinstance(spec.denominator_tag, str):
+                raise ValueError(f"{spec.tag} 的比值来源无效")
+            tags.add(spec.tag)
+        if tags.intersection(markers):
+            raise ValueError("移除或跳过的标识仍包含在规格中")
 
     def _apply_change(self, change: MeasurementSpecsChanged):
-        """应用一组测量规格。"""
-        if (
-            self._last_change_id is not None
-            and change.change_id <= self._last_change_id
-        ):
+        if change.completion.done():
             self._changes_skipped += 1
             return
-
+        if self._closed.is_set():
+            self.control.finish(change, "shutdown", "正在退出，测量规格未应用")
+            return
+        if change.change_id <= self._last_change_id:
+            self._changes_skipped += 1
+            self.control.finish(change, "stale", "命令序号已过期")
+            return
         self._last_change_id = change.change_id
-        self._processor.set_specs(change.specs)
-        self._changes_applied += 1
-        logger.info(
-            "MeasurementConfigWorker 应用测量规格 #%s: %s 项",
-            change.change_id,
-            len(change.specs),
-        )
+        try:
+            self._validate(change)
+        except (TypeError, ValueError, OverflowError) as exc:
+            self.control.finish(change, "invalid", f"测量规格无效，{exc}")
+            return
+        try:
+            status = self._processor.set_specs(list(change.specs))
+        except Exception as exc:
+            logger.exception("应用测量规格失败")
+            self.control.finish(change, "failed", f"测量规格应用失败，{exc}")
+            return
+        message = f"已应用 {len(change.specs)} 项"
+        if change.removed_tag:
+            message += f"，已移除 {change.removed_tag}"
+        if change.skipped_tags:
+            message += f"，跳过 {len(change.skipped_tags)} 项草稿"
+        self.control.finish(change, "applied", message, status)
 
     def stop(self):
-        """停止 Worker。"""
-        self._running = False
-        logger.info(
-            "MeasurementConfigWorker 已停止 "
-            "(received=%s, applied=%s, skipped=%s)",
-            self._changes_received,
-            self._changes_applied,
-            self._changes_skipped,
-        )
+        self.control.close()
+        self._closed.set()
+        for topic, queue in self._queues.items():
+            self._bus.unsubscribe(topic, queue)
+            for change in queue.dequeue_all():
+                if isinstance(change, MeasurementSpecsChanged):
+                    self.control.finish(change, "shutdown", "正在退出，测量规格未应用")

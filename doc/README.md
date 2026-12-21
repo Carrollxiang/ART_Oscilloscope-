@@ -4,10 +4,10 @@ status: active
 scope: documentation.navigation
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-10-05"
+last_verified: "2026-12-21"
 applies_to: repository documentation
 source: project-maintained
-source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
+source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 ---
 
 # 文档导航
@@ -21,8 +21,12 @@ source_commit: a3c2e33ee3640c5d23b2782756c68735ad8ee824
 | 首次了解项目 | [根 README](../README.md) → [NOW](current/NOW.md) → [架构](project/ARCHITECTURE.md) |
 | 修改实现 | [AGENTS](../AGENTS.md) → NOW → 对应规范 → 代码与测试 |
 | 配置环境、启动或测试 | [环境与运行指南](guides/ENVIRONMENT.md) |
+| 维护回归、合并重复测试、核对保留理由 | [回归测试职责](guides/REGRESSION_TESTS.md) → [当前验证结果](current/NOW.md) |
+| 运行离线端到端测试、准备 ART 实机验收和复核证据 | [ART 采集验收](guides/ART_ACCEPTANCE.md) → [当前验证边界](current/NOW.md) |
 | 通过 RPyC 查询或修改反馈测量设定值 | [远程反馈控制指南](guides/FEEDBACK_RPYC.md) → [反馈规范](specs/FEEDBACK_SPEC.md) |
+| 硬件恢复失败、查看日志与手动重试 | [环境指南](guides/ENVIRONMENT.md#硬件错误与人工处理) → [架构](project/ARCHITECTURE.md#硬件错误与一次恢复) |
 | 修改事件与线程路由 | [EventBus 规范](specs/EVENTBUS_SPEC.md) → 架构 |
+| 定位测量窗口、编辑窗口与设置平台告警 | [环境与运行指南](guides/ENVIRONMENT.md#测量窗口与平台告警操作) → [反馈规范](specs/FEEDBACK_SPEC.md#平台平均值诊断首版仅告警) |
 | 修改 PID、反馈命令或发送器 | [反馈规范](specs/FEEDBACK_SPEC.md) → [待办](status/ACTIVE_TODO.md) |
 | 查看演进与后续方向 | [路线图](status/ROADMAP.md) → 待办 |
 | 整理或新增文档 | [元数据规则](governance/DOCUMENT_METADATA.md) → [ADR 0001](adr/0001-document-governance.md) |

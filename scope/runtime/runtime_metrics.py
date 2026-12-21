@@ -21,3 +21,4 @@ class RuntimeMetricsSnapshot:
     feedback_command_worker: dict
     ui_bridge: dict
     timestamp: float = field(default_factory=time.monotonic)
+    device: dict = field(default_factory=dict)

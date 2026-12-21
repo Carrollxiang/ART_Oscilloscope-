@@ -10,12 +10,13 @@ MeasurementSpec — 测量规格 (纯配置)
 """
 
 from dataclasses import dataclass
+import math
 
 # 比值规格的特征名（大小写不敏感）
 RATIO_FEATURE = "ratio"
 
 
-@dataclass
+@dataclass(frozen=True)
 class MeasurementSpec:
     """
     测量规格 — 纯配置数据类。
@@ -56,9 +57,18 @@ class MeasurementSpec:
     semantic: str = ""
     numerator_tag: str = ""
     denominator_tag: str = ""
+    plateau_check: bool = False
+    plateau_abs_v: float = 0.01
+    plateau_rel: float = 0.05
     
     def __post_init__(self):
         """验证参数"""
+        if type(self.plateau_check) is not bool:
+            raise ValueError("plateau_check 必须为布尔值")
+        if any(isinstance(v, bool) or not isinstance(v, (int, float))
+               or not math.isfinite(v) or v < 0
+               for v in (self.plateau_abs_v, self.plateau_rel)):
+            raise ValueError("平台容差必须为非负有限数")
         if self.channel < 0:
             raise ValueError(f"channel 不能为负数: {self.channel}")
         if self.start_ms < 0:

@@ -4,78 +4,103 @@ status: active
 scope: operations.feedback-rpyc
 authority: supporting
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-03"
-applies_to: feedback setpoint RPyC service introduced 2026-12-03
+last_verified: "2026-12-19"
+applies_to: master@9f6e579 plus 2026-12-19 feedback restoration changes
 source: project-maintained
 ---
 
 # 远程修改反馈测量设定值
 
-示波器进程默认监听 `0.0.0.0:18864`。其他主机连接示波器主机的局域网 IP，不能把 `0.0.0.0` 当作客户端目标地址。该服务没有配置身份认证或 TLS，监听网络范围由启动地址决定。业务语义见 [反馈规范](../specs/FEEDBACK_SPEC.md)，本轮验证范围见 [NOW](../current/NOW.md)。
+## 从旧客户端迁移
 
-## 启动
+默认在 `127.0.0.1:18864` 提供本机只读查询。旧版两参数写入请求会收到失败回执。跨主机客户端还须迁移到双向 TLS。服务不会远程恢复、创建或删除任务，也不会保存文件。业务语义见 [反馈规范](../specs/FEEDBACK_SPEC.md)，验证边界见 [NOW](../current/NOW.md)。
+
+1. 用 `list_feedback_workers()` 核对 worker ID、测量项、当前状态和设定值。启动后先确认测量版本，再提交反馈批次，最初的列表可能为空。等查询确认目标任务后再操作，不依赖固定延时。
+2. 按实验实际范围配置允许写入的 worker。授权按 **worker ID** 匹配，复用编号、换目标或更换测量项前要重新核对授权。设定值单位随测量项，例如电压为 V，比值无量纲。上下限均包含在内。
+3. 服务端和写入客户端分别通过受控环境注入相同的 `SCOPE_RPYC_WRITE_TOKEN`。使用密码管理器生成的随机令牌，至少 32 个无空格的可打印 ASCII 字符。令牌不放在命令参数、配置 JSON、仓库或日志中。轮换时重启服务并同步更新写入客户端。
+4. 将客户端调用改成 `set_feedback_setpoint(worker_id, value, token)`。读取回执和当前状态。恢复的真实任务需本地操作员核对后手动恢复，写入不会启用输出。
+
+## 服务端启动
+
+以下示例均在仓库根目录执行。`--mock` 仍提供入站服务和测量显示，禁止真实反馈输出。`--no-rpyc` 可关闭入站服务。
 
 ```powershell
-# 正常运行：ART 采集，RPyC 默认开启
-& .\.venv\Scripts\python.exe -m scope.main
-
-# 指定监听地址和端口
-& .\.venv\Scripts\python.exe -m scope.main --rpyc-host 192.168.1.100 --rpyc-port 18864
-
-# 显式关闭入站 RPyC 服务
-& .\.venv\Scripts\python.exe -m scope.main --no-rpyc
+# 缺省本机只读。示例使用模拟采集。
+& .\.venv\Scripts\python.exe -m scope.main --mock
 ```
 
-`--mock` 同样默认开启 RPyC；它只替换采集设备，不屏蔽已保存反馈配置的外发网络调用。离线验证使用无目标 worker 和 loopback 地址，具体环境说明见 [运行指南](ENVIRONMENT.md)。
+以下范围仅演示格式，不能直接当作实验限值。令牌或范围未配置、格式错误时写入关闭。修改环境变量后需重启进程。
 
-端口绑定失败会在日志输出“反馈 RPyC 服务启动失败”，本地采集仍可运行。监听建立后，启动恢复 worker 仍可能尚未完成；先查询实际列表再按 worker_id 操作。
+```powershell
+# 使用已注入的 SCOPE_RPYC_WRITE_TOKEN
+$env:SCOPE_RPYC_SETPOINT_LIMITS = '{"w0":[1.45,1.65],"w2":[0.8,1.1]}'
+& .\.venv\Scripts\python.exe -m scope.main --mock
+```
+
+## 跨主机连接
+
+非回环监听要求服务端证书、私钥和用于验证客户端的 CA 文件全部可用。本机提供这些参数时也启用双向 TLS。使用受信任的实验网络，为读客户端分发独立客户端证书，仅向写客户端额外提供令牌。不要将服务公开到互联网。服务端私钥需可由运行账户非交互加载，限制文件访问权限。证书 SAN 应包含客户端连接时使用的 IP 或主机名。
+
+```powershell
+$env:SCOPE_RPYC_CERT = 'C:\certs\scope-server.pem'
+$env:SCOPE_RPYC_KEY = 'C:\certs\scope-server.key'
+$env:SCOPE_RPYC_CLIENT_CA = 'C:\certs\client-ca.pem'
+& .\.venv\Scripts\python.exe -m scope.main --mock --rpyc-host 192.168.1.100 --rpyc-port 18864
+```
+
+缺少证书、证书无法加载或端口绑定失败时，入站服务拒绝启动，日志报告原因，本地采集仍可运行。客户端证书不受信任时连接失败。不得回退到明文。安全部署建议可参考 [RPyC 安全指南](https://rpyc.readthedocs.io/en/latest/docs/security.html)。以上配置只影响入站服务，设备 sender 仍使用各自的协议。
 
 ## Python 客户端
 
-客户端需要安装 `rpyc`。下例中的 IP 和 worker ID 按现场查询结果填写；设定值单位跟随测量项，电压测量为 V。
+本机未启用 TLS 时用 `rpyc.connect("127.0.0.1", 18864, config={"sync_request_timeout": 5})`。以下跨主机示例使用标准库验证服务端证书与主机名，按现场替换地址和证书路径。示例中的写入只应在核对授权范围和实际测量后执行。
 
 ```python
+import os
+import socket
+import ssl
 import rpyc
 
-HOST = "192.168.1.100"  # 示波器主机
-PORT = 18864
-WORKER_ID = "w1"
-SETPOINT = 1.5
-
-with rpyc.connect(HOST, PORT, config={"sync_request_timeout": 5}) as conn:
-    reply = conn.root.list_feedback_workers()
-    if reply["ok"]:
-        for worker in reply["workers"]:
-            print(worker["worker_id"], worker["measurement_key"],
-                  worker["preset_value"], worker["status"])
-
-    reply = conn.root.set_feedback_setpoint(WORKER_ID, SETPOINT)
-    if reply["ok"]:
-        print("已应用", reply["previous_value"], "->", reply["preset_value"],
-              "状态", reply["status"], "相对误差阈值", reply["max_error_ratio"])
-    else:
-        print("未确认成功", reply["error"])
-
-    reply = conn.root.get_feedback_worker(WORKER_ID)
-    if reply["ok"]:
-        worker = reply["worker"]
-        print("当前目标", worker["preset_value"], "最近测量", worker["last_value"])
+host = "192.168.1.100"
+ctx = ssl.create_default_context(cafile=r"C:\certs\server-ca.pem")
+ctx.load_cert_chain(r"C:\certs\client.pem", r"C:\certs\client.key")
+with socket.create_connection((host, 18864), timeout=5) as sock:
+    with ctx.wrap_socket(sock, server_hostname=host) as tls:
+        with rpyc.connect_stream(rpyc.SocketStream(tls), config={"sync_request_timeout": 5}) as conn:
+            reply = conn.root.list_feedback_workers()
+            if reply["ok"]:
+                for w in reply["workers"]:
+                    print(w["worker_id"], w["measurement_key"], w["status"], w["stop_reason"])
+            token = os.environ.get("SCOPE_RPYC_WRITE_TOKEN")
+            if token:
+                reply = conn.root.set_feedback_setpoint("w0", 1.5, token)
+                if reply["ok"]:
+                    print(reply["request_id"], reply["previous_value"], reply["preset_value"])
+                else:
+                    print(reply["error"])
+                current = conn.root.get_feedback_worker("w0")
+                if current["ok"]:
+                    print(current["worker"]["preset_value"], current["worker"]["status"])
 ```
 
 结果字典/列表是独立快照的 RPyC 代理，应在连接仍打开时使用索引读取并提取所需标量。服务禁止公开属性访问和 pickle；不使用 `obtain()` 或对代理调用 `.get()` / `.items()`。连接关闭后保留 Python 标量即可，不继续访问代理。
 
 ## 执行规则和结果
 
-- 修改立即切换测量目标，并将该 worker 的 `max_error_ratio` 设为 0；设定值变化时清空 PID 历史和趋势窗口。
+- 修改立即切换测量目标，保留该 worker 的 `max_error_ratio`；设定值变化时清空 PID 历史和趋势窗口。
+- 大幅改值可能触发相对误差跳帧保护。目标绝对值不超过 `1e-9` 时无法执行该相对保护，依赖它的任务应将零附近排除在允许范围外。
 - 保持运行/暂停/停止状态及暂停原因；同值重复设置不清空历史。
 - 输出限幅、积分限幅、无效测量暂停、趋势保护仍生效。已发出的旧设备指令可能继续完成。
 - UI 在收到反馈状态后自动刷新；运行中的修改不自动保存文件，使用原有保存配置操作持久化。
 - 多客户端修改按命令实际执行顺序生效，后执行的目标覆盖先执行的目标。
 
-成功结果包含 `ok=true`、`request_id`、`worker_id`、`previous_value`、`preset_value`、`max_error_ratio=0`、`status`、`changed`。查询结果分别以 `workers` 或 `worker` 携带状态快照；包括目标、测量项、运行状态、保护参数、最近读数与暂停原因。
+成功结果包含 `ok=true`、`request_id`、`worker_id`、`previous_value`、`preset_value`、`max_error_ratio`、`status`、`changed`。查询结果分别以 `workers` 或 `worker` 携带状态快照；包括目标、测量项、运行状态、保护参数、最近读数与暂停原因。
 
 | error | 含义与处理 |
 | --- | --- |
+| read_only | 未启用写入，检查服务端令牌和范围配置 |
+| unauthorized | 缺少令牌或令牌校验失败 |
+| forbidden | 该 worker 未授权 |
+| out_of_range | 设定值超出该 worker 允许范围，服务不会自动截断 |
 | invalid_value | worker_id 或目标值非法；修改调用拒绝 bool、字符串、NaN、无穷大等 |
 | worker_not_found | 重新查询 worker 列表，不使用显示名称代替 ID |
 | queue_full | 未能入队，控制消费者不可用时也返回此错误 |

@@ -231,6 +231,11 @@ class MiniChartWidget(QWidget):
         if self._refresh_counter % REFRESH_DIVIDER == 0:
             self._refresh()
 
+    def retain_keys(self, keys: set[str]):
+        """删除未保留项的所有资源，即使还没有下一帧或尚未生成曲线。"""
+        for key in (set(self._data.keys()) | self._display_names.keys()) - keys:
+            self.remove_key(key)
+
     def remove_key(self, key: str):
         """删除单个测量项的曲线"""
         self._data.remove(key)
@@ -238,6 +243,7 @@ class MiniChartWidget(QWidget):
         if key in self._curves:
             curve = self._curves[key]
             self._legend.removeItem(curve)
+            self.plot.removeItem(curve)
             curve.clear()
             del self._curves[key]
         
@@ -253,5 +259,7 @@ class MiniChartWidget(QWidget):
         self._data = MiniChartData()
         self._curves.clear()
         self._visible.clear()
+        self._display_names.clear()
+        self._legend.clear()
         self.plot.clear()
         self._dirty = False

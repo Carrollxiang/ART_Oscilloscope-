@@ -93,6 +93,7 @@ class SimulatorDevice(AcquisitionDevice):
         # 事件驱动
         self._data_callback: Optional[Callable[[np.ndarray], None]] = None
         self._trigger_thread: Optional[threading.Thread] = None
+        self._trigger_stop = threading.Event()
         self._trigger_interval_ms: float = 500.0
 
     # ── 事件驱动接口 (与 ArtDevice 一致) ────────────────────────
@@ -111,6 +112,7 @@ class SimulatorDevice(AcquisitionDevice):
 
     def close(self):
         self._running = False
+        self._trigger_stop.set()
         if self._trigger_thread and self._trigger_thread.is_alive():
             self._trigger_thread.join(timeout=1.0)
         self._fire_health("healthy", 0, "模拟设备已关闭")
@@ -121,6 +123,7 @@ class SimulatorDevice(AcquisitionDevice):
         if not self._config:
             raise RuntimeError("请先调用 configure()")
 
+        self._trigger_stop.clear()
         self._running = True
         self._seq = 0
         self._frame_index = 0
@@ -148,6 +151,7 @@ class SimulatorDevice(AcquisitionDevice):
     def stop_acquisition(self):
         """停止采集"""
         self._running = False
+        self._trigger_stop.set()
         if self._trigger_thread and self._trigger_thread.is_alive():
             self._trigger_thread.join(timeout=1.0)
         self._trigger_thread = None
@@ -250,11 +254,9 @@ class SimulatorDevice(AcquisitionDevice):
         
         while self._running:
             # 等待触发间隔
-            time.sleep(self._trigger_interval_ms / 1000.0)
-            
-            if not self._running:
+            if self._trigger_stop.wait(self._trigger_interval_ms / 1000.0):
                 break
-            
+
             try:
                 # 从缓存读取
                 chunk = self._read_from_cache()
@@ -304,6 +306,7 @@ class SimulatorDevice(AcquisitionDevice):
             sequence_num=self._seq,
             data=chunk.copy(),
             sample_rate=self._config.sample_rate,
+            source="simulator",
         )
 
     # ── 配置 ───────────────────────────────────────────────────
