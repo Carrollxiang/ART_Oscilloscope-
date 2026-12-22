@@ -28,6 +28,7 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 | 修改事件与线程路由 | [EventBus 规范](specs/EVENTBUS_SPEC.md) → 架构 |
 | 定位测量窗口、编辑窗口与设置平台告警 | [环境与运行指南](guides/ENVIRONMENT.md#测量窗口与平台告警操作) → [反馈规范](specs/FEEDBACK_SPEC.md#平台平均值诊断首版仅告警) |
 | 修改 PID、反馈命令或发送器 | [反馈规范](specs/FEEDBACK_SPEC.md) → [待办](status/ACTIVE_TODO.md) |
+| 规划 Vue 替换 Qt 与后端服务化 | [分阶段迁移方案](project/VUE_MIGRATION_PLAN.md) → [待办](status/ACTIVE_TODO.md) |
 | 查看演进与后续方向 | [路线图](status/ROADMAP.md) → 待办 |
 | 整理或新增文档 | [元数据规则](governance/DOCUMENT_METADATA.md) → [ADR 0001](adr/0001-document-governance.md) |
 | 查历史方案与记录 | [归档索引](archive/INDEX.md)，不作为当前实现依据 |

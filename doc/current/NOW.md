@@ -14,6 +14,10 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md) 及 [EventBus 规范](../specs/EVENTBUS_SPEC.md) 为准。
 
+## Vue 替换 Qt 规划（仅文档）
+
+已创建 `codex/vue` 分支（起点 `master@c6eabe117fe05bfa8923c659c46b11bd5f5d20e7`），细化实施包 V1–V5、接口草案、状态/配置与测试迁移边界。已按最终移除 Qt 的目标重写 [迁移提案](../project/VUE_MIGRATION_PLAN.md)：Python 核心独立服务化，Vue 承担交互，第一阶段即打通无 Qt 的采集/测量编辑与配置回读。该方向取代此前保留双界面的提案；当前运行实现仍为 Qt，尚未抽取新应用运行时、增加 Web 接口或创建 Vue 项目。本次文档治理校验与 git diff --check 通过，未执行运行时测试或硬件操作；实施项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)，本条不刷新既有测试基线。
+
 ## 2026-12-21 功能分类与定向回归策略（工作树）
 
 - 离线运行器将现有 28 个测试模块归入 foundation、hardware、measurement、pid、feedback、feedback-safety、remote、outputs、ui、config、tooling、e2e-ui、e2e-art 共 13 个主分类。`--list` 只读列举，`--group` 可重复，亦可传入具体文件/节点；去重后沿用离线审计、临时目录与线程检查。现有夹具和文件位置保留，分类完整性由 tooling 用例检查。
