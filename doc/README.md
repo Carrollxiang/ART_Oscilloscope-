@@ -4,10 +4,10 @@ status: active
 scope: documentation.navigation
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-21"
+last_verified: "2026-12-22"
 applies_to: repository documentation
 source: project-maintained
-source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
+source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
 
 # 文档导航
@@ -22,6 +22,7 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 | 核对工程原则、变更边界和兼容性 | [AGENTS](../AGENTS.md) → [架构职责与校验](project/ARCHITECTURE.md) → [回归职责](guides/REGRESSION_TESTS.md) |
 | 修改实现 | [AGENTS](../AGENTS.md) → NOW → 对应规范 → 代码与测试 |
 | 配置环境、启动或测试 | [环境与运行指南](guides/ENVIRONMENT.md) |
+| 启动第一阶段 Vue/Python 服务、编辑设备/Mean 并保存草稿 | [环境与运行指南](guides/ENVIRONMENT.md#启动与停止) → [Web 接口契约](guides/ENVIRONMENT.md#第一阶段可用操作) → [NOW](current/NOW.md) |
 | 维护回归、合并重复测试、核对保留理由 | [回归测试职责](guides/REGRESSION_TESTS.md) → [当前验证结果](current/NOW.md) |
 | 运行离线端到端测试、准备 ART 实机验收和复核证据 | [ART 采集验收](guides/ART_ACCEPTANCE.md) → [当前验证边界](current/NOW.md) |
 | 通过 RPyC 查询或修改反馈测量设定值 | [远程反馈控制指南](guides/FEEDBACK_RPYC.md) → [反馈规范](specs/FEEDBACK_SPEC.md) |
@@ -29,7 +30,7 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 | 修改事件与线程路由 | [EventBus 规范](specs/EVENTBUS_SPEC.md) → 架构 |
 | 定位测量窗口、编辑窗口与设置平台告警 | [环境与运行指南](guides/ENVIRONMENT.md#测量窗口与平台告警操作) → [反馈规范](specs/FEEDBACK_SPEC.md#平台平均值诊断首版仅告警) |
 | 修改 PID、反馈命令或发送器 | [反馈规范](specs/FEEDBACK_SPEC.md) → [待办](status/ACTIVE_TODO.md) |
-| 规划 Vue 替换 Qt 与后端服务化 | [分阶段迁移方案](project/VUE_MIGRATION_PLAN.md) → [待办](status/ACTIVE_TODO.md) |
+| 核对 Vue 替换 Qt 的范围、阶段验收与第二阶段缺口 | [分阶段迁移方案](project/VUE_MIGRATION_PLAN.md) → [待办](status/ACTIVE_TODO.md) → [当前状态](current/NOW.md) |
 | 查看演进与后续方向 | [路线图](status/ROADMAP.md) → 待办 |
 | 整理或新增文档 | [元数据规则](governance/DOCUMENT_METADATA.md) → [ADR 0001](adr/0001-document-governance.md) |
 | 查历史方案与记录 | [归档索引](archive/INDEX.md)，不作为当前实现依据 |
@@ -53,7 +54,7 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 ```text
 doc/
   README.md       文档导航
-  current/        当前已提交代码基线和验证边界
+  current/        当前工作树/基线与验证边界（NOW 唯一权威）
   project/        架构与技术栈
   specs/          接口和行为规范
   guides/         可复用操作流程
@@ -65,8 +66,9 @@ doc/
 
 ## 迁移与资源
 
-- [2026-10-05 迁移记录](status/2026-10-05_DOCUMENT_MIGRATION.md)：每份旧文档的去向、核对依据和已发现的差异。
+- [2026-10-05 迁移记录](status/2026-10-05_DOCUMENT_MIGRATION.md)：迁移前旧文档的去向、核对依据与差异（历史）。
 - 根目录 [requirements.txt](../requirements.txt)、[requirements-dev.txt](../requirements-dev.txt) 是安装输入，保留原位；依赖声明以 [pyproject.toml](../pyproject.toml) 为准。
+- 前端构建产物位于 `frontend/dist/`（由单一 Python 服务同源托管），依赖声明以 [frontend/package.json](../frontend/package.json) 与锁文件为准；源码/构建说明见 [环境指南](guides/ENVIRONMENT.md#启动与停止)。
 - 文档树当前没有非 Markdown 资源。新增 PDF、HTML 或 JSON 证据时，必须在本页登记路径、用途和解释它的文档。
 
 维护后运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate_doc_governance.ps1`。归档、废弃和被替代材料不进入正常任务阅读集。

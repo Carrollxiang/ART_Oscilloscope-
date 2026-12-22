@@ -6,6 +6,11 @@ __pycache__/
 dist/
 build/
 
+# Vue frontend (dependencies excluded; production build is served by the Python service)
+frontend/node_modules/
+!frontend/dist/
+!frontend/dist/**
+
 # Virtual environment
 .venv/
 venv/

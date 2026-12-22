@@ -394,13 +394,28 @@ def test_shutdown_while_driver_is_blocked_never_rearms_or_opens_replacements(rig
     rig.sim.assert_not_called()
 
 
-@pytest.mark.parametrize("action", ["apply", "test"])
-def test_explicit_mock_refuses_all_hardware_access(rig, action):
+def test_explicit_mock_apply_only_starts_simulator_and_never_constructs_art(rig):
+    """服务化入口允许显式 apply 启动模拟器；test/retry 仍被拒绝且均不触碰 ART。"""
     with_mock = DeviceManager(rig.bus, mock=True, art_factory=rig.art, simulator_factory=rig.sim)
     try:
-        status = with_mock.start()
-        result = with_mock.execute(command(action=action))
-        assert not result.ok and result.outcome == "mock" and result.status is status
+        assert with_mock.status.state == "stopped"
+        result = with_mock.execute(command(action="apply"))
+        assert result.ok and result.outcome == "applied"
+        assert result.status.state == "simulating" and result.status.source == "simulator"
+        assert not result.status.output_allowed
+        assert rig.sim.call_count == 1
+        rig.art.assert_not_called()
+
+        for action in ("test", "retry"):
+            rejected = with_mock.execute(command(action=action))
+            assert not rejected.ok and rejected.outcome == "mock"
+            assert rejected.status is result.status
+        rig.art.assert_not_called()
+
+        replaced = with_mock.execute(command(change_id=2, action="apply", rate=9000))
+        assert replaced.ok and replaced.outcome == "applied"
+        assert replaced.status.config_revision == 2
+        assert rig.sim.call_count == 2
         rig.art.assert_not_called()
     finally:
         with_mock.close()

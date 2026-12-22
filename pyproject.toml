@@ -1,21 +1,22 @@
 [project]
 name = "digital-scope"
 version = "0.1.0"
-description = "基于 ART USB 采集卡的多通道数字示波器"
+description = "基于 ART USB 采集卡的多通道数字示波器（Python 服务 + Vue 前端）"
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.24",
+    # ScopeApplication imports the feedback/RPyC modules at assembly time; --no-rpyc only
+    # disables the listener. Keep rpyc in the default service install so it can start.
+    "rpyc>=5.3",
+    "starlette>=0.37",
+    "uvicorn>=0.27",
+    "websockets>=12",
 ]
 
 [tool.setuptools.packages.find]
 include = ["scope*", "artdaq*"]
 
 [project.optional-dependencies]
-ui = [
-    "PyQt6>=6.5",
-    "pyqtgraph>=0.13",
-    "qasync>=0.27",
-]
 feedback = [
     "rpyc>=5.3",
     "pyserial>=3.5",
@@ -32,10 +33,6 @@ storage = [
     "h5py>=3.8",
 ]
 all = [
-    "PyQt6>=6.5",
-    "pyqtgraph>=0.13",
-    "qasync>=0.27",
-    "rpyc>=5.3",
     "pyserial>=3.5",
     "pymodbus>=3.6",
     "httpx>=0.25",
@@ -45,7 +42,7 @@ all = [
 ]
 
 [tool.pytest.ini_options]
-markers = ["e2e: offline end-to-end tests with isolated UI or a simulated ART driver"]
+markers = ["e2e: offline end-to-end tests using the real loopback web service or a simulated ART driver"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 norecursedirs = ["scripts", ".venv", "artdaq"]

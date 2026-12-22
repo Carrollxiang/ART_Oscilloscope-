@@ -4,64 +4,81 @@ status: active
 scope: verification.regression-responsibilities
 authority: supporting
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-21"
-applies_to: 2026-12-21 working tree regression cleanup, offline evidence only
+last_verified: "2026-12-22"
+applies_to: codex/vue first-stage Qt removal, web/runtime migration tests, offline evidence only
 source: project-maintained
-source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
+source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
 
 # 回归测试职责与合并依据
 
-每个测试场景必须能说明：触发条件、可能发生的错误、可观察结果，以及相对于保留场景的独有覆盖。不能仅凭名称相近、命中同一代码行或测试数量判断重复。当前执行结果只在 [NOW](../current/NOW.md) 维护。
+每个测试场景必须能说明：触发条件、可能发生的错误、可观察结果，以及相对于保留场景的独有覆盖。不能仅凭名称相近或命中同一代码行判断重复。当前执行结果只在 [NOW](../current/NOW.md) 维护。
 
 ## 测试目的与本项目落点
 
-行为测试原则统一见 [AGENTS](../../AGENTS.md)。下列六类是设计目的，不是新增六套执行入口；现有 TEST_GROUPS 仍是选测分类唯一来源，同一场景可同时保护多个目的，但不因此复制。
+行为测试原则统一见 [AGENTS](../../AGENTS.md)。下列六类是设计目的，不是新增六套执行入口；当前 `TEST_GROUPS` 是选测分类唯一来源，同一场景可同时保护多个目的，但不因此复制。
 
 | 目的 | 本项目判据/代表范围 | 不应固化的细节 |
 | --- | --- | --- |
-| 核心逻辑 | PID、Mean/Ratio、触发与显示抽取，使用独立算例/参考值 | 用待测函数反算期望，复制一份生产算法 |
-| 接口契约 | Control 回执、EventBus 载荷与真实 sender/RPyC 协议；未来 Web 在实际建立后验证 | 私有字段布局、无契约意义的调用顺序 |
-| 代表性端到端 | 当前采集→测量→配置保存/恢复及反馈流程；Vue 替换后对应浏览器链路 | 为每个控件或目标重复同一流程、只接前端专用假后端 |
+| 核心逻辑 | PID、Mean/Ratio、触发与显示抽取，使用独立手工算例/参考值 | 用待测函数反算期望，复制一份生产算法 |
+| 接口契约 | Control 回执、EventBus 载荷、真实 HTTP/WS 请求边界与回执、真实 sender/RPyC 协议 | 私有字段布局、无契约意义的调用顺序 |
+| 代表性端到端 | 真实 `ScopeApplication` + HTTP/WS 走配置→模拟采集→Mean 编辑→保存→重启回读→显式应用；ART 验收 CLI | 为每个控件重复同一流程、只接前端专用假后端 |
 | 抽象能力 | 仅有实际扩展接口变更时，加入一个新的模拟测量项/目标验证能力 | 为迁移凭空创建配方框架或穷举已有功能 |
-| 风险恢复 | 一次恢复、超时/断连、旧代次/重复消息、缺失数据、资源释放失败 | 无法从支持路径到达的内部拼造矛盾冒充生产故障 |
+| 风险恢复 | 一次恢复、超时/断连、旧代次/旧版本、客户端取消、缺失数据、资源释放失败 | 无法从支持路径到达的内部拼造矛盾冒充生产故障 |
 | 性能回归 | 同负载下的有效结果数、端到端耗时、CPU/内存和设备重建次数 | 只看测试数/覆盖率或降低有效结果数换速度 |
 
 每个新增场景先写清触发、错误、可观察结果和相对现有场景的独有覆盖，再决定文件/节点。故障用例需确认实际进入故障窗口；独立判据不能调用待验证逻辑。替身来自真实驱动/服务契约，但不能把离线通过解释为实物验收。
 
-Qt 删除时分类、运行器与实际测试同步调整，不为保留私有方法或控件结构增加 shim。删除实现绑定测试前，核对其有效行为是否由核心/契约/新端到端等效承接；尚未承接的明确列为能力缺口，不用 skip 或降低要求制造完整通过印象。
+## Qt 删除与有效行为去向
+
+V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和绑定实现的控件测试。删除前逐项核对有效行为；下表是删除与承接对照，第二阶段尚未承接的部分只记录在 [ACTIVE_TODO](../status/ACTIVE_TODO.md)，不用 skip 或降低要求制造完整通过印象。
+
+| 删除的 Qt 测试/实现 | 原有效行为 | 当前承接位置或缺口 |
+| --- | --- | --- |
+| `test_channel_panel.py`、`ChannelPanel` | 通道开关/量程草稿恢复、跳过非法通道索引 | 界面控件删除；后端 `DeviceSettings.validated` 通道/量程校验与旧 `channels` 字段读写由 `test_device_manager`、`test_config_manager` 保留；Vue 通道编辑在 `frontend/`，由构建与浏览器流程核对（非本文件离线测试） |
+| `test_measurement_panel.py`、`MeasurementPanel` | Ratio 定义/配置往返、候选与显示 | 核心 Ratio 计算/无效暂停保留在 `test_ratio_measurement`；Mean 编辑经真实 Web/Control 由 `test_web`、`e2e/test_web_flow` 覆盖；Ratio/趋势/拖拽窗口编辑器属第二阶段 |
+| `test_feedback_panel.py`、`FeedbackPanel` | `wN` 自动跳过占用编号、远程版本冲突提示、暂停原因显示 | 反馈核心、回执、目标/暂停/恢复/保护保留在 `test_feedback_*`；反馈编辑界面、ID 分配与人工放行交互属第二阶段缺口 |
+| `test_device_config_ui.py`、`MainWindow` 装配 | 无帧状态/回执更新、草稿与生效分离、配置应用、旧帧/旧版本清理、保存 | 无帧状态与回执在 `test_web::test_state_and_receipts_update_without_frames`；apply/completion/版本配对在 `test_web`；旧帧/旧版本过滤与 WS 在 `test_web`；保存/回读/旧字段在 `test_config_manager`、`test_web`；启动/停止在 `test_application`；反馈恢复/重试提示等 UI 编排属第二阶段 |
+| `e2e/test_scope_flow.py` | 真实应用闭环、反馈恢复/取消顺序、Qt 模态流程、设备换代 | 第一阶段无 Qt 闭环由 `e2e/test_web_flow.py` 承接（模拟配置→波形/测量→Mean 编辑→保存→重启回读→显式应用）；反馈自动恢复顺序与 RT 交互仍列第二阶段 |
+| `UIBridge` 平台超限提醒测试 | 已消费超限帧不被后到正常帧覆盖、非模态提醒 | 后端诊断值进入 `frame.fitted.plateau_quality`、日志落盘与超限仍反馈由 `test_plateau_measurement` 保留；WebSocket 测量消息携带 `plateau_quality`；浏览器提醒/限流属第二阶段 |
+| `test_feedback_safety.py` 中 `ScopeApp`/Qt 片段 | 真实核心上的输出撤销/无模拟输出、真实 sender 写前保护 | 改用 `ScopeApplication` + 真实 EventBus/Manager/Worker fixture；mock 首次 apply 只启动模拟器，`test/retry` 仍拒绝；第一阶段不自动恢复反馈、不创建 sender/探测目标；`test_web`/`e2e/test_web_flow` 验证显式 mock 输出许可始终为假 |
+| `test_feedback_rpyc_server.py` 中 `ScopeApp`/Qt 片段 | RPyC 默认开启、隔离配置、远程设定值同步、保存参数 | 改用 `ScopeApplication` 真实生命周期；无帧时后台 `feedback_status` 锁存与远程设定值由 `test_application_lifecycle_keeps_rpyc_setpoint_and_backend_status_without_frames` 覆盖；配置保存改由 `test_config_manager`/`test_web` 验证；不再用已删除的 `ConfigManager.save_to_file(main_window)` |
+| `tests/e2e/conftest.py`、`scope/main.py`、根 `main.py` | 离屏 Qt、DLL 目录注入、QApplication 事件循环 | 运行器不再设置 `QT_QPA_PLATFORM`；`main.py` 仅转发 `scope.main`；`scope.main.main(argv)` 只接受回环监听并启动同一 `ScopeApplication`+Web 应用，无 Qt 导入由 `test_application::test_application_imports_without_qt` 验证 |
 
 ## 功能分类与定向入口
 
-主分类由 [离线运行器 TEST_GROUPS](../../scripts/run_offline_tests.py) 维护，每个测试文件只归入一个主分类；用例可以覆盖相邻模块。保留现有文件与夹具位置，通过运行入口分类。新增测试文件必须登记分类，tooling 组验证分类无遗漏、无重复。
+主分类由 [离线运行器 TEST_GROUPS](../../scripts/run_offline_tests.py) 维护，每个测试文件只归入一个主分类；用例可以覆盖相邻模块。新增测试文件必须登记分类，tooling 组验证分类无遗漏、无重复、无已删除的 `ui`/`e2e-ui` 组。
 
 | 分类 | 功能/文件 | 常见修改后的补充边界 |
 | --- | --- | --- |
 | foundation | RawFrame、模拟器与 EventBus（test_phase0、test_event_bus） | 消息/队列变化补 measurement_control 或反馈命令的具体节点 |
-| hardware | 触发检测、ArtDevice、DeviceManager | 生命周期/恢复变化补 feedback-safety；显示变化补 device_config_ui |
-| measurement | 测量命令、比值、平台诊断 | 规格/有效性变化补相关 feedback-safety、measurement_panel 节点 |
+| hardware | 触发检测、ArtDevice、DeviceManager（含显式 mock apply/ART 不构造约束） | 生命周期/恢复变化补 feedback-safety；首次 apply/停止变化补 application 与 e2e-web |
+| measurement | 测量命令、比值、平台诊断（test_measurement_control、test_ratio_measurement、test_plateau_measurement） | 规格/有效性变化补 web/application；Mean 时间窗补 e2e-web |
 | pid | PID 数学、窗口、限幅 | 参数保护变化补 feedback_worker / feedback_setpoint 对应节点 |
 | feedback | Worker、Manager、命令、设定值 | 异步/撤销变化补 feedback-safety；远程入口变化补 remote |
 | feedback-safety | 独立消费、并发隔离与真实输出许可 | 按具体 sender 与撤销原因选参数化节点，不默认跑全部组 |
-| remote | RPyC 服务、连接池、回环协议 | 池变化补受影响 sender；设定值变化补 feedback_setpoint |
+| remote | RPyC 服务、连接池、回环协议 | 池变化补受影响 sender；设定值/生命周期变化补 feedback_setpoint、application |
 | outputs | AD9910、DAC、RTMQ 协议适配 | 优先单个 sender 文件；写许可变化补相应安全节点 |
-| ui | 通道、测量、反馈面板与设备配置 Qt 集成 | 优先对应面板文件；启动/保存恢复连接变化补 e2e-ui 节点 |
-| config | 配置文件读取、默认配置 | 启动回退变化补 e2e-ui 的恢复节点 |
-| tooling | 离线拦截、分类完整性与范围选择 | 运行器改动定向执行此组，列表命令可只读检查 |
-| e2e-ui | 真实 ScopeApp / Qt 启动与保存恢复 | 优先相关流程节点，按实际连接关系扩展 |
-| e2e-art | ART 验收 CLI、替身驱动与报告复核 | 按预检、采集、报告或清理节点选择；不能替代实机验收 |
+| config | 配置数据层：默认/用户文件、旧字段、反馈段回退、显式 []、未知字段、原子保存（test_config_manager） | 保存/回读/损坏场景补 web；草稿不自动应用补 e2e-web |
+| application | 无 Qt `ScopeApplication`：启动不自动应用、显式 mock apply 真实帧/测量、空列表清空、首次非 mock 只走 ART、CLI 回环约束、退出幂等与线程（test_application） | 运行时生命周期变化优先此文件；接口契约补 web/e2e-web |
+| web | Web 契约与显示抽取：只读初始、鉴权/Origin、输入边界、Control 回执、超时/取消、配置 HTTP、WS 初始/状态/波形/测量/过滤、慢连接（test_web、test_display_decimation） | HTTP/WS 或配置语义变化运行对应节点；独立显示抽取算例调 test_display_decimation |
+| tooling | 离线拦截、分类完整性、范围选择与线程审计（test_offline_tests） | 运行器/分类/线程清单改动定向执行此组，`--list` 可只读检查 |
+| e2e-web | 真实 `ScopeApplication`+真实 HTTP/WS：模拟配置→波形/测量→Mean 编辑→保存→重启回读→显式应用（e2e/test_web_flow） | 按流程节点或整个文件；真实 Edge UI 闭环另由 `frontend/scripts/smoke.mjs` 验证，不等同于实机验收 |
+| e2e-art | ART 验收 CLI、替身驱动与报告复核（e2e/test_art_acceptance） | 按预检、采集、报告或清理节点选择；不能替代实机验收 |
 
 ```powershell
 # 只列分类，不执行测试
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --list
 # 定向模块；--group 可以重复，但不能借此变相全量
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group measurement
+& .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group application
+& .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group web
 # 定向文件或节点（保留离线审计、临时目录与线程检查）
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests tests/test_dac_sender.py
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests tests/test_pid_controller.py::test_pid_step_basic
 ```
 
-运行器无范围参数时直接报错，不再默认执行完整套件。多个组/重复文件会去重；更细的范围使用 pytest 节点。`--e2e` 对应 e2e-ui + e2e-art，不等于项目全量，也不应成为每次修改的默认步骤。
+运行器无范围参数时直接报错，不再默认执行完整套件。多个组/重复文件会去重；更细的范围使用 pytest 节点。`--e2e` 对应 e2e-web + e2e-art，不等于项目全量，也不应成为每次修改的默认步骤。运行器设置独立 pytest 临时目录、asyncio 调试、`RuntimeWarning` 升级为错误、artdaq 导入与非回环 socket 审计，并检查 `scope-device`、`art-acquire`、`art-reconnect`、`sim-trigger`、`measurement-processor`、`async-worker`、`feedback-rpyc` 退出后不再存活。测试进程和夹具不得依赖 Qt。
 
 ## 全量回归授权
 
@@ -86,21 +103,63 @@ Qt 删除时分类、运行器与实际测试同步调整，不为保留私有�
 
 - 同一入口、同一状态、同一故障和相同观察结果，合并搭建与断言。新增数字本身不是新增故障覆盖。
 - 参数化保留不同故障类别：零与接近零分母、NaN 与正负无穷、相等与严格更旧序号、三种实际 sender、不同撤销原因及启动/文件恢复入口。
-- 单元测试负责计算或局部契约；集成测试负责真实总线、队列、线程与回执；端到端负责实际应用启动和 Qt 事件流。后两者只有新增连接关系或时序故障时才独立保留。
+- 单元测试负责计算或局部契约；集成测试负责真实总线、队列、线程与回执；端到端负责实际应用启动、真实 HTTP/WebSocket 与采集/测量链路。后两者只有新增连接关系或时序故障时才独立保留。
 - 不测试任意源码形状（例如禁止 return、禁止某私有属性名）。测试实际输入、输出、状态和副作用。
-- 不在测试里复制生产分支再断言复制品。调用真实入口，只替换硬件、远端或用于控制时序的依赖。
+- 不在测试里复制生产分支再断言复制品。调用真实入口，只替换硬件、远端、文件路径或用于控制时序的依赖。
 - 异常测试必须实际注入异常，并观察隔离、回执或后续可用性。只执行正常值而声称覆盖异常应删除。
 - 对状态积累使用同一对象；用事件确认进入目标阶段。取消、恢复、重启不能仅依靠 sleep 后“不抛异常”。
+- 超时/取消测试必须真实进入等待窗口，并断言核心 `Future` 未被取消、命令随后仍完成；WS 过期过滤需注入不匹配代次/版本的载荷，不能只测正常流。
 - 限幅要断言正确的饱和值和符号，避免恒定零也通过。序列化既核对持久化格式，也验证恢复，避免往返双方一起写错仍通过。
 - 明确属于公开默认行为与兼容性的默认值测试可保留；私有配置赋值检查应优先合并到实际行为场景。
+- 浏览器/Vue 交互测试不等同于 Python 离线测试；前端构建、类型检查由 `frontend/package.json` 脚本验证，真实浏览器隔离 mock 闭环由 `frontend/README.md` 的 `npm run smoke` 验证，不能由 TestClient 结果冒充。
 
-## 全量模块的独有职责
+## 当前模块的独有职责
 
-本轮检查原有 29 个测试模块的 457 个测试函数及其参数化场景；合并后为 28 个模块、404 个函数。模块数变化来自移除重复的 MeasurementConfigWorker 文件，以及将 ChannelPanel 源码测试改名为行为测试。函数数与 pytest 收集的参数化用例数不是同一指标。
+当前共 27 个测试模块（24 个主模块 + 3 个 e2e），分布在 14 个主分类；下表列出全部模块的保留理由。`tests/e2e/conftest.py` 只提供 ART 验收的 Task 替身夹具，不归入测试模块数。历史清理记录见文末附录。
 
-下表包含全部模块；未修改的模块也列明了保留原因。表内文件名均相对于 tests/。
+| 模块 | 应发现的独有故障；保留/调整理由 |
+| --- | --- |
+| test_phase0.py | RawFrame 维度/采样率、时间轴；规格约束；快照查询；模拟数据形状、幅度、循环和故障注入；逐会话回调与线程回收 |
+| test_trigger_detector.py | 上升/下降沿、帧内锁定、跨块拼接、多帧和非法参数；reset 后使用新内容证明旧半帧不混入 |
+| test_art_device.py | 驱动调用参数、实际读取/帧元数据、有限/连续模式、rearm、错误传播、释放失败与断流；不直接依赖 UI |
+| test_device_manager.py | 生命周期归属、一次恢复、首帧确认、旧回调、回滚、时效、退出、日志、手动重试与设备线程执行；显式 mock 首次/后续 apply 只启动 simulator 且 `art_factory` 从未调用，test/retry 仍拒绝 |
+| test_event_bus.py | 独立消费、退订不影响旁听者、未知对象、非阻塞入队结果；退订与统计、队列容量合并观察 |
+| test_measurement_control.py | 双 topic 顺序、溢出回执、关闭/取消、非法完整快照、tag 版本依赖和计算中换规格；旧 worker 文件的应用/跳过指标断言 |
+| test_ratio_measurement.py | 引用约束、缺源、小分母、负分母、NaN、同帧源池、无效原因及暂停/恢复；同一处理器跨帧交换数值；告警节流与到期重新告警 |
+| test_plateau_measurement.py | 同窗原始切片、输入无效、容差、超限仍反馈、警告帧身份、配置往返与后台日志释放；Qt 弹窗/窗口定位交互随 UI 删除，提醒界面属第二阶段 |
+| test_pid_controller.py | P/I/D、积分窗口、积分限幅、输出限幅、死区、重置和指标；限幅双向精确验证，避免恒定零假通过 |
+| test_feedback_worker.py | 直接公开入口、状态转换、PID 历史、sender 选择与参数、序列化、发送冷却、重叠调用、误差和趋势保护；生命周期和往返断言并入现有行为 |
+| test_feedback_manager.py | 任务注册/重复/删除、批量替换、列表/计数、目标路由和独立分发；重复 start、stop、restart 合并验证订阅不累积；夹具退出清理 manager |
+| test_feedback_command_worker.py | 动作路由、旧命令、实际执行队列回执、批次原子性、过期编辑与测量版本；不能由 manager 的直接 API 测试替代 |
+| test_feedback_setpoint.py | 设定值局部更新、保护参数不变、旧发送完成、队列排序、请求回执和编辑冲突；独立于 PID 数学与网络认证 |
+| test_feedback_isolation.py | 慢目标、每 worker 邮箱、同设备串行、淘汰帧中的无效原因、在途回收、单 worker 异常和十通道并发；保留事件控制的时序覆盖 |
+| test_feedback_safety.py | 真实 sender 的建连/远端读取/写入期间撤销、模拟隔离、代次/来源/时效/测量版本与手动放行；改用 `ScopeApplication` 真实核心 fixture，不依赖 Qt；mock apply 新语义与第一阶段不自动恢复反馈/不建 sender |
+| test_feedback_rpyc_server.py | 真实回环协议、服务暴露范围、认证/授权、TLS 配置与互操作、超时非取消、并发、监听/退出；新增/改写 `ScopeApplication` 生命周期、无帧后台状态与远程设定值 |
+| test_ad9910_sender.py | 远端方法/参数、频率和幅度映射、限幅、业务拒绝与连接归还、Worker 冷却；连接池登记并入现有场景 |
+| test_dac_sender.py | 远端电压读取、read→scale→clamp→write、set_ab/set_b、响应格式/单位/优先级及失败不写；映射默认范围并入现有场景 |
+| test_rtmq_sender.py | set_sideband 的目标编号、通道和正负增量及异常；池登记并入初始化，保留协议适配差异 |
+| test_rpyc_pool.py | 实际容量、复用、死连接、归还、关闭、锁外 ping、真实回环建连和取消安全；事件保证取消发生在建连期间 |
+| test_config_manager.py | 旧/默认配置数据方法；`SettingsStore` 用户优先/默认回退、缺失 `feedback_workers` 回退、显式 `[]` 保留、未知字段与旧字段保留、原子保存/备份、验证失败与写失败不损坏旧文件、损坏文件显式报错 |
+| test_application.py | 无 Qt 导入/`scope.ui` 不存在；启动不自动应用/采集/输出；显式 mock apply 经真实 ConfigWorker/DeviceManager/MeasurementProcessor 出帧与读数；完整测量/空列表清空；非 mock 首次 apply 仅走隔离 ART 替身、不构造模拟器；stop 幂等、线程退出、退出后命令拒绝；CLI 默认值/回环限制 |
+| test_web.py | 真实 `ScopeApplication`+Starlette TestClient：初始只读状态/配置；写请求 cookie+token+同源/无 Origin 本地；畸形 JSON/NaN/超限/未知字段 400/413；apply/measurements 走真实 Control completion；无帧状态/回执；设备与测量超时 504 且核心 Future 未取消仍完成；ASGITransport 客户端取消不取消核心；配置 HTTP 保存/回读/错误不损坏旧文件；WS 握手鉴权、越界参数 error+1008、初始 state/状态推送/波形/测量、旧代次/旧测量版本过滤、慢读连接不阻塞核心且退订清理 |
+| test_display_decimation.py | `decimate_extrema` 独立手工尖峰/全局极值保留与位置顺序、非有限 None 不补零、长度硬上限、短输入全量、空/非正预算、numpy 输入与不改写输入；不调用生产函数生成期望 |
+| test_offline_tests.py | 各 Python 审计事件阻止驱动及外网、保留回环；分类无遗漏/无重复、旧 ui 组移除、新分组选择、线程审计包含新服务线程、全量/定向互斥与 `--e2e` 映射 |
+| e2e/test_web_flow.py | 真实 `ScopeApplication`+真实 HTTP/WS：模拟配置→原始帧/拟合读数独立参考→WS 波形/测量→Mean 时间窗编辑生效（与全帧参考区分）→保存临时用户草稿（未知字段/旧格式）→停止→新实例读取草稿不自动应用→显式应用/帧→显式提交草稿 Mean 得到匹配读数；配置/日志均在临时目录，无真实 ART/反馈输出 |
+| e2e/test_art_acceptance.py | CLI 参数/两模式预检、真实 ArtDevice+替身 Task、配置→帧→测量→报告、存储失败/中断/退出与报告复核；不等同于单独测驱动或 JSON 格式，也不等同于实机验收 |
 
-| 模块 | 应发现的独有故障；本轮决定 |
+## 执行与证据边界
+
+遵循 [环境指南](ENVIRONMENT.md) 使用项目解释器。V5 本次实际执行的定向范围与结果记录在 [NOW](../current/NOW.md)。经授权的 `--full` 完整套件包含 e2e；`--e2e` 是单独隔离复核，不是额外的不同覆盖。历史清理任务曾按当时用户要求执行两者，后续任务不据此默认重跑。
+
+这些结论来自静态职责核对、离线 TestClient/模拟器与替身驱动验证，不是形式化覆盖证明，也没有以行覆盖率或变异测试分数证明所有潜在故障都已覆盖。TestClient 不是真实浏览器流程；替身 Task、假 sender 与回环服务均不能代替物理采集和真实输出验收。
+
+## 附录：迁移前 2026-12-21 合并记录（历史，非当前测试清单）
+
+以下内容保留迁移前 Qt 时代的测试清理记录，用于追溯被合并/删除的实现绑定测试；其中文件、数量和“本轮”均指当时，不表示当前清单或本次验证结果。
+
+> 本轮检查原有 29 个测试模块的 457 个测试函数及其参数化场景；合并后为 28 个模块、404 个函数。模块数变化来自移除重复的 MeasurementConfigWorker 文件，以及将 ChannelPanel 源码测试改名为行为测试。函数数与 pytest 收集的参数化用例数不是同一指标。
+
+| 模块 | 当时的独有故障/决定 |
 | --- | --- |
 | test_phase0.py | RawFrame 维度/采样率、时间轴；规格约束；快照查询；模拟数据形状、幅度、循环和故障注入；将模拟启停合并为逐会话回调与线程回收行为 |
 | test_trigger_detector.py | 上升/下降沿、帧内锁定、跨块拼接、多帧和非法参数；reset 后使用新内容证明旧半帧不混入 |
@@ -108,7 +167,6 @@ Qt 删除时分类、运行器与实际测试同步调整，不为保留私有�
 | test_device_manager.py | 生命周期归属、一次恢复、首帧确认、旧回调、回滚、时效、退出、日志、手动重试与设备线程执行；故障位置和会话不同，保留 |
 | test_event_bus.py | 独立消费、退订不影响旁听者、未知对象、非阻塞入队结果；退订与统计、队列容量合并观察 |
 | test_measurement_control.py | 双 topic 顺序、溢出回执、关闭/取消、非法完整快照、tag 版本依赖和计算中换规格；接收旧 worker 文件的应用/跳过指标断言 |
-| test_measurement_config_worker.py（已合并） | 直接 _apply_change 的两例由上行真实命令流覆盖；相等与严格更旧编号均保留，避免仅测相等漏掉错误比较运算符 |
 | test_ratio_measurement.py | 引用约束、缺源、小分母、负分母、NaN、同帧源池、无效原因及暂停/恢复；同一处理器跨帧交换数值；同一处理器验证告警节流与到期重新告警 |
 | test_plateau_measurement.py | 同窗原始切片、输入无效、容差、超限仍反馈、警告帧身份、交互锁定、定位、配置往返与日志释放；并非普通 Mean 或 Ratio 的重复 |
 | test_pid_controller.py | P/I/D、积分窗口、积分限幅、输出限幅、死区、重置和指标；限幅双向精确验证，避免恒定零假通过 |
@@ -123,40 +181,13 @@ Qt 删除时分类、运行器与实际测试同步调整，不为保留私有�
 | test_dac_sender.py | 远端电压读取、read→scale→clamp→write、set_ab/set_b、响应格式/单位/优先级及失败不写；映射默认范围与池登记并入现有场景 |
 | test_rtmq_sender.py | set_sideband 的目标编号、通道和正负增量及异常；池登记并入初始化，保留协议适配差异 |
 | test_rpyc_pool.py | 实际容量、复用、死连接、归还、关闭、锁外 ping、真实回环建连和取消安全；取消与后续可用性合并，使用事件确保取消发生在建连期间 |
-| test_channel_panel.py（原 test_channel_panel_source.py） | 实际恢复不连续的多个通道，非法索引夹在中间也不能提前终止；核对完整导出和控件查询，替代 AST 禁止 return |
-| test_config_manager.py | 默认文件读取、缺失文件和随项目提供的配置结构；删除复制启动逻辑的测试，启动回退交给真实应用端到端流程 |
-| test_measurement_panel.py | 比值控件、候选增删、缺源、配置兼容、运行规格发布、无效显示、选择持久性和比值链路提示；候选/转换/显示重复观察合并 |
-| test_feedback_panel.py | 恢复 ID 后连续新增、打开编辑器时远程改变版本、暂停原因与计数显示；Qt 状态与本地 worker API 不同，保留 |
-| test_device_config_ui.py | 无帧时的 Qt 状态/回执、草稿、异步应用、旁听溢出、删除突发、历史保留和旧帧清理；定向延迟与队列故障未被顺畅 E2E 替代 |
+| test_channel_panel.py（原 source） | 实际恢复不连续的多个通道，非法索引夹在中间也不能提前终止；核对完整导出和控件查询，替代 AST 禁止 return（该文件已随 Qt 删除） |
+| test_config_manager.py | 默认文件读取、缺失文件和随项目提供的配置结构；启动回退已从测试复制逻辑改为真实启动流程；V5 继续改由 SettingsStore 行为测试承接 |
+| test_measurement_panel.py | 比值控件、候选增删、缺源、配置兼容、运行规格发布、无效显示、选择持久性和比值链路提示（随 Qt 删除） |
+| test_feedback_panel.py | 恢复 ID 后连续新增、打开编辑器时远程改变版本、暂停原因与计数显示（随 Qt 删除） |
+| test_device_config_ui.py | 无帧时的 Qt 状态/回执、草稿、异步应用、旁听溢出、删除突发、历史保留和旧帧清理（随 Qt 删除） |
 | test_offline_tests.py | 各 Python 审计事件阻止驱动及外网、保留回环；逐事件保留，不能只测 connect 推断 bind/sendto 同样受保护 |
-| e2e/test_scope_flow.py | 实际 ScopeApp、Qt 模态事件、采集/测量线程、控制与恢复链路；新增用户文件不存在/缺反馈段回退，保留显式空列表不回退 |
+| e2e/test_scope_flow.py | 实际 ScopeApp、Qt 模态事件、采集/测量线程、控制与恢复链路（随 Qt 删除；第一阶段闭环改由 e2e/test_web_flow.py 承接） |
 | e2e/test_art_acceptance.py | CLI 参数/两模式预检、真实 ArtDevice+替身 Task、配置→帧→测量→报告、存储失败/中断/退出与报告复核；不等同于单独测驱动或 JSON 格式 |
 
-## 合并去向与覆盖补强
-
-| 原场景 | 处理与保留位置 |
-| --- | --- |
-| RawFrame/MeasurementSpec 赋值与模拟器 basic、waveform、frame variation | RawFrame 查询和规格拒绝场景保留；模拟形状、dtype、幅度合并到 make_raw_frame，变化幅度并入 pregenerated_frames |
-| 模拟器 event_driven、thread_cleanup | callbacks_restart_and_threads_are_joined 在两个独立会话分别等到回调、核对线程退出，避免两次启动累计数量掩盖第二次启动失效 |
-| ART close、start_stop、reset、driver_has_no_autonomous_reconnect_loop | close 并入 double_close 并核对停止状态；启停由实际读取覆盖；reset_calls_device_reset_api 同时核对返回值和 DLL 调用；重试由故障发生次数和管理器一次预算测试承担 |
-| Worker init/start/stop/pause、process_running、process_error_isolation | 启停与暂停断言并入重复启停/恢复；PID 状态和真实发送验证正常处理；无故障注入的假隔离用例删除，真正隔离由 feedback_isolation 的异常注入承担 |
-| Worker stop_closes_sender、target_roundtrip、target_roundtrip_dac | 分别并入创建 sender 后关闭、AD9910/DAC 明确持久化格式测试；恢复结果须等于原目标 |
-| Manager init、start_stop、start_twice、三个 subscription 场景 | 合并为 restart_has_one_subscription_and_stop_removes_it，观察初始状态、重复启动、退订与再次启动 |
-| Manager get_config、list_empty、get_active_count、load_config_replaces_existing | 并入 add_worker、list_workers、pause_resume、load_config；替换已有任务后再加载空批次，观察实际清空 |
-| Manager paused_worker_still_refreshes_subscribed_value | 并入 running_worker_unchanged_while_other_paused，保留暂停读数/误差刷新、不计算，以及另一 worker 继续运行 |
-| MeasurementConfigWorker apply/skip | measurement_control 的重复投递/过期命令场景同时核对实际 specs、版本、指标与回执 |
-| MeasurementPanel new_candidate、exports_ratio、ratio_item_converted、invalid_display、channel_hidden | 分别并入 candidates_are_scalar_rows_only、config_roundtrip、publish_includes_completed_ratio、valid_value_clears_invalid、ratio_row_hides_channel_and_window |
-| EventBus subscribe_returns_queue、unsubscribe_removes_queue、metrics、unknown_topic | 合并到 independent_queues、keeps_other_subscribers 与 unknown_queue；保留容量、独立数据、退订后投递与统计副作用 |
-| 三个 sender 的 init_acquires_pool、DAC default_range、显式 amplitude mode | 在现有初始化核对池实例和默认范围；有效模式由实际发送行为覆盖，非法模式仍单独拒绝 |
-| Pool init 默认/自定义、creates_connection、singleton、release_last | 容量行为、连接复用、acquire_release_refcount 承担；引用最后归零须关闭一次，未知归还不能损伤现有池 |
-| Pool cancel_returns_connection、after_cancel_usable | 合并为 cancel_during_connection_creation_releases_once_and_pool_remains_usable；事件保证发生取消，观察一次归还及后续复用，取消前已完成不能假通过 |
-| Pool create_connection_no_deadlock_under_lock | 改为真实回环公开 acquire→RPC→release→close，不人为持有生产调用已不使用的私有锁；端口动态分配，退出检查服务线程 |
-| ChannelPanel no_stale_return、ConfigManager fallback | 前者改为多通道行为；后者由真实启动恢复流程的两种来源覆盖，不在测试中复制生产分支 |
-| Ratio invalid_does_not_raise、invalid_snapshot_pauses_worker | 同一处理器验证节流，保留每帧 invalid；暂停原因/零计算合并到 invalid_only_affects_its_worker；原始帧到暂停的集成链路保留 |
-| Ratio same_frame_values、TriggerDetector reset、PID limits | 分别补强跨帧源值隔离、旧半帧不混入、双向精确饱和值；通过原先的弱断言不代表这些行为正确 |
-
-## 执行与证据边界
-
-遵循 [环境指南](ENVIRONMENT.md) 使用项目解释器。经授权的 `--full` 完整套件已包含 tests/e2e；`--e2e` 是单独隔离复核，不是额外的不同覆盖。此前清理任务已按当时用户要求执行两者，历史结果见 NOW；后续任务不据此默认重跑。
-
-这些结论来自静态职责核对与离线回归，不是形式化覆盖证明，也没有以行覆盖率或变异测试分数证明所有潜在故障都已覆盖。替身 Task、假 sender 与回环服务均不能代替物理采集和真实输出验收。
+当时的主要合并去向：RawFrame/MeasurementSpec 与模拟器场景合并到 `test_phase0.py`；Worker 生命周期与假异常清理保留在 `test_feedback_worker.py`、`test_feedback_isolation.py`；MeasurementConfigWorker 直接调用场景由 `test_measurement_control.py` 真实命令流覆盖；MeasurementPanel 控件场景随 UI 删除，Ratio 核心保留在 `test_ratio_measurement.py`；原始帧/配置恢复的启动链路在 V5 后由 `test_application.py`、`test_config_manager.py`、`test_web.py`、`e2e/test_web_flow.py` 接替；`ConfigManager` 启动 fallback 复制逻辑删除，旧文件/缺省段语义改由 `SettingsStore` 行为测试覆盖。

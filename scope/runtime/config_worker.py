@@ -15,9 +15,12 @@ logger = logging.getLogger(__name__)
 
 
 class ConfigWorker:
-    def __init__(self, event_bus: EventBus, manager: DeviceManager):
+    def __init__(self, event_bus: EventBus, manager: DeviceManager, *, auto_start: bool = True):
         self._bus = event_bus
         self._manager = manager
+        # 默认保留旧入口（启动即初始化设备）的行为；服务化入口必须显式关闭，
+        # 由第一次经 ConfigControl 的 apply 启动设备。
+        self._auto_start = bool(auto_start)
         self._queue = event_bus.subscribe("config.change")
         self.control = ConfigControl(event_bus, self._queue)
         self._thread = threading.Thread(target=self._serve, name="scope-device", daemon=True)
@@ -49,7 +52,8 @@ class ConfigWorker:
 
     def _serve(self):
         try:
-            self._manager.start()
+            if self._auto_start:
+                self._manager.start()
             while not self._stopping.is_set():
                 change = self._queue.get(timeout=0.05)
                 if change is not None:

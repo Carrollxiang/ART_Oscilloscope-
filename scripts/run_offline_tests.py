@@ -1,4 +1,4 @@
-"""在当前解释器中执行离屏回归，拒绝加载 ART 驱动和非回环网络连接。"""
+"""在当前解释器中执行定向离线回归，拒绝加载 ART 驱动和非回环网络连接。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import uuid
 
 RUNTIME_THREADS = frozenset({
     "scope-device", "art-acquire", "art-reconnect", "sim-trigger",
-    "measurement-processor", "async-worker",
+    "measurement-processor", "async-worker", "feedback-rpyc",
 })
 
 # 每个测试模块只有一个主分类；跨模块影响按需选择多个组或具体节点。
@@ -26,10 +26,11 @@ TEST_GROUPS = {
     "feedback-safety": ("test_feedback_isolation.py", "test_feedback_safety.py"),
     "remote": ("test_rpyc_pool.py", "test_feedback_rpyc_server.py"),
     "outputs": ("test_ad9910_sender.py", "test_dac_sender.py", "test_rtmq_sender.py"),
-    "ui": ("test_channel_panel.py", "test_measurement_panel.py", "test_feedback_panel.py", "test_device_config_ui.py"),
     "config": ("test_config_manager.py",),
+    "application": ("test_application.py",),
+    "web": ("test_web.py", "test_display_decimation.py"),
     "tooling": ("test_offline_tests.py",),
-    "e2e-ui": ("e2e/test_scope_flow.py",),
+    "e2e-web": ("e2e/test_web_flow.py",),
     "e2e-art": ("e2e/test_art_acceptance.py",),
 }
 
@@ -53,7 +54,7 @@ def select_targets(argv=None):
         return ["tests"]
     selected = [f"tests/{name}" for group in args.group for name in TEST_GROUPS[group]]
     if args.e2e:
-        selected.extend(f"tests/{name}" for group in ("e2e-ui", "e2e-art") for name in TEST_GROUPS[group])
+        selected.extend(f"tests/{name}" for group in ("e2e-web", "e2e-art") for name in TEST_GROUPS[group])
     root = Path(__file__).resolve().parents[1]
     for node in args.nodes:
         path, separator, suffix = node.partition("::")
@@ -101,7 +102,6 @@ def main(argv=None):
         return 0
     root = Path(__file__).resolve().parents[1]
     os.chdir(root)
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["PYTHONASYNCIODEBUG"] = "1"
     sys.modules["artdaq"] = None  # 拒绝动态导入，测试夹具用受控替身临时覆盖
     sys.addaudithook(offline_guard)

@@ -49,31 +49,31 @@ Rules for AI agents working in this repository.
 
 ## Project Shape
 
-当前实现是 PyQt6 + EventBus 的 ART USB 数字示波器；现状与证据见 [NOW](doc/current/NOW.md)。`codex/vue` 的目标是用 Vue 替换 Qt，并将 Python 核心独立服务化，方案见 [迁移计划](doc/project/VUE_MIGRATION_PLAN.md)。下面的 Qt 路径描述迁移前实现，不要求新架构永久保留 Qt；对应职责迁出时同步改本文与架构，不把未实现目标描述为现状。
+当前实现是 `codex/vue` 分支的第一阶段：独立 Python 服务（`ScopeApplication` + Starlette HTTP/WebSocket）和 Vue 3 前端，Qt 运行依赖、`scope/ui/` 与 Qt 专用入口/测试已删除。现状与证据见 [NOW](doc/current/NOW.md)，阶段范围与第二阶段缺口见 [迁移计划](doc/project/VUE_MIGRATION_PLAN.md) 和 [ACTIVE_TODO](doc/status/ACTIVE_TODO.md)。Qt 实现只由 Git 历史保留，不维护长期双前端或内部兼容层。
 
 The intended runtime architecture is:
 
 ```text
 hardware callback -> DeviceManager -> frame.raw -> MeasurementProcessor -> frame.fitted
-frame.raw / frame.fitted -> UIBridge -> Qt UI
+frame.raw / frame.fitted -> ScopeApplication 状态锁存 / Web 显示投影
 frame.fitted -> FeedbackManager -> FeedbackWorker
 
-DevicePanel / file apply -> ConfigControl -> config.change -> ConfigWorker -> DeviceManager
-DeviceManager -> device.status -> FeedbackManager / UIBridge
-ConfigControl / ConfigWorker -> config.result -> UIBridge
-MeasurementPanel / file load -> MeasurementControl -> measurement.specs.changed / measurement.remove
-    -> MeasurementConfigWorker -> MeasurementProcessor -> measurement.status -> FeedbackManager / UIBridge
-MeasurementControl -> measurement.result -> UIBridge
-UI command -> EventBus command topic -> runtime worker -> state/data topic -> UI
+Vue draft / HTTP apply -> ScopeApplication -> ConfigControl -> config.change -> ConfigWorker -> DeviceManager
+DeviceManager -> device.status -> ScopeApplication / Web 投影 / FeedbackManager
+ConfigControl / ConfigWorker -> config.result -> 观察者（HTTP 以原 completion 为准）
+HTTP measurements -> MeasurementControl -> measurement.specs.changed / measurement.remove
+    -> MeasurementConfigWorker -> MeasurementProcessor -> measurement.status -> FeedbackManager / Web 投影
+MeasurementControl -> measurement.result -> 观察者（HTTP 以原 completion 为准）
+HTTP/WS -> scope/web.py 具体业务接口与有界显示流；Vue 不直接访问驱动或任意 topic
 ```
 
 ## Non-Negotiable Architecture Rules
 
 - Runtime and business events must use `scope.runtime.EventBus`.
-- Qt signals are for local UI interactions and Qt main-thread bridging only.
+- Vue 通过 `scope/web.py` 的具体业务接口接入共享 Control/EventBus；不开放任意 Python 方法、任意 topic 发布或回传内部对象。`ScopeApplication` 是唯一后台装配与生命周期入口，Web 层只做传输、序列化、输入边界与显示投影。
 - Hardware configuration changes and communication tests must use the shared `ConfigControl`, `config.change` and `ConfigWorker`.
 - `DeviceManager` owns device lifecycle, state transitions and callback bindings. Run driver operations on the device thread. Only an `applied` receipt confirms that the requested configuration started acquisition.
-- Acquisition callbacks must only create/publish `RawFrame` data and perform minimal bridge polling.
+- Acquisition callbacks must only create/publish `RawFrame` data and perform minimal bounded wakeups; no device calls, blocking I/O or display work in callbacks.
 - `DeviceManager` checks ART progress independently of UI and frame delivery. Hardware faults receive at most one automatic reconnect on the device thread; no automatic simulator fallback or process restart. Only a fresh valid frame from the current recovery session restores acquisition health. Real outputs still need manual rearming.
 - Measurement computation must live in `MeasurementProcessor`.
 - Submit complete measurement snapshots through the shared `MeasurementControl`, including deletions. Use `measurement.result` for request outcomes and `measurement.status` for the active revision.
@@ -81,7 +81,8 @@ UI command -> EventBus command topic -> runtime worker -> state/data topic -> UI
 - Feedback runtime behavior must live in `FeedbackManager` and `FeedbackWorker`.
 - Do not reintroduce `scope/processing/`.
 - Do not reintroduce `FeedbackSlot`, `DataSubscription`, `PidFeedbackSlot`, or `dispatch_raw()`.
-- Do not add blocking I/O to Qt UI slots, Web request/event loops or feedback processing.
+- Do not reintroduce Qt/PyQt6/pyqtgraph/qasync as runtime or test dependencies, or add a second UI/backend path. Display decimation must never modify `RawFrame`, measurement, PID or feedback inputs.
+- Do not add blocking I/O to Web request/event loops, device/measurement threads, feedback processing or acquisition callbacks. Wait on a core completion asynchronously without cancelling or completing the core future on timeout/client disconnect.
 
 ## EventBus Topics
 
@@ -102,21 +103,21 @@ Current required topics:
 
 `frame.fitted` 的 `invalid_reasons` 按 tag 锁存，普通帧淘汰不能丢失暂停原因。每个 worker 独立消费最新值。真实输出要求 `device.status` 为健康 ART、帧来源和代次匹配、采集时间有效、测量定义仍有效、worker 已启用。模拟、重建、故障或退出时禁止真实输出，恢复后需手动放行。远程设定值不得改写误差保护。
 
-## UI Rules
+## Web / UI Rules
 
-迁移期间：Qt signals 仅用于仍存在的 Qt 本地交互；Vue 通过具体业务接口接入共享 Control/EventBus，不暴露任意 Python 方法或 topic 透传，不直接访问驱动。后端状态与回执不能依赖新帧或浏览器连接；显示抽取不能改变核心测量/反馈输入。删除 Qt 时迁出有效行为，不建设长期双前端或第二套后端。
-
-- UI panels may publish business commands to EventBus.
-- UI panels must not directly call hardware methods.
-- UI panels must not directly mutate runtime workers except through approved command APIs.
-- `UIBridge` delivers frames, device, measurement and feedback status, and device and measurement command results on a Qt timer. Do not rely on new frames to update status.
-- Keep local widget interactions as Qt signals/slots.
+- Vue keeps only drafts, selection, colors and view state; it must not infer device health, output permission or applied measurement revision from waveforms or lack of frames. Read `GET /api/state` / `/api/config` and explicit receipts; a timeout or disconnect means outcome unknown and must not auto-retry writes.
+- `scope/web.py` exposes concrete business routes (`/api/state`, `/api/config`, `/api/device/apply`, `/api/measurements`, `/api/stream`) and validates JSON structure/length/unknown fields at the request boundary. Field business legality remains with existing Controls/Workers. No arbitrary topic/Python passthrough and no browser access to drivers, senders or private workers.
+- Write requests require the local session cookie plus matching `X-Scope-Token`; if `Origin` is present it must match the request origin. WebSocket requires the cookie and same-origin Origin (absent Origin allowed only for local non-browser clients). Listen on loopback only; no CORS or remote access in this phase.
+- Backend state and command receipts must not depend on new frames or browser connections. `ScopeApplication` and `ScopeApplication.authoritative_state()` are the projection source; per-connection subscriptions/queues are bounded, coalesce replaceable state and are cleaned up on disconnect without stopping acquisition/measurement.
+- Display decimation (extrema-preserving, non-finite as `None`, bounded length) lives only in the Web display path. It never changes core measurement/feedback input.
+- First stage has no feedback editing, real-output arming or automatic feedback restore UI; do not present those as implemented. Work in stage 2 through the existing shared APIs.
 
 ## Config Rules
 
 - Device runtime configuration is `scope.hardware.DeviceConfig`.
 - JSON persistence must explicitly serialize/deserialize dataclasses.
-- Loading a config file may update UI state, but applying hardware changes must still publish `config.change`.
+- `SettingsStore` reads legacy `channels/device/measurements/feedback_workers` documents and writes drafts atomically (temporary file + replace, old file kept as `.bak`). User file wins over project default; a missing `feedback_workers` key falls back to project default, explicit `[]` is preserved; unknown fields are kept. Reading never creates files or applies hardware/feedback.
+- Saving a config draft is independent from applying it. Applying device changes must still go through `scope.hardware.DeviceConfig` and publish `config.change` via ConfigControl; measurement changes go through MeasurementControl. Do not infer applied state from a saved draft or read the draft to apply silently.
 
 ## Testing Rules
 
@@ -139,6 +140,8 @@ Current required topics:
 ```
 
 分类、改动影响映射和经授权的全量命令见[回归测试职责](doc/guides/REGRESSION_TESTS.md)。`--e2e` 选择完整端到端子集，仅在应用流程相关时运行；定向 E2E 可指定文件/节点。命令行显式选择不代替会话授权。实物操作与证据另按 [ART 验收](doc/guides/ART_ACCEPTANCE.md) 执行。
+
+离线运行器不再设置 Qt 环境；测试进程与夹具不得导入 PyQt6/pyqtgraph/qasync/`scope.ui`。`RUNTIME_THREADS` 审计包含设备、测量、异步服务、模拟器与反馈 RPyC 线程；新增后台线程须纳入并验证退出清理。
 
 Current test baseline and evidence: [`doc/current/NOW.md`](doc/current/NOW.md).
 
@@ -174,17 +177,18 @@ git diff --check
 | 设备采集/恢复 | [架构](doc/project/ARCHITECTURE.md)、DeviceManager、ConfigWorker、ART 驱动 | 设备线程、当前代次首帧、一次恢复、释放失败与输出撤销 |
 | 测量/窗口/版本 | [EventBus 规范](doc/specs/EVENTBUS_SPEC.md)、MeasurementControl/Processor | 完整快照、删除/Ratio 依赖、旧结果与无效原因锁存 |
 | PID/反馈/发送器 | [反馈规范](doc/specs/FEEDBACK_SPEC.md)、FeedbackControl/Manager/Worker、PidController | 当前许可、时效、版本、在途撤销与目标协议 |
-| UI/配置/服务化 | [迁移计划](doc/project/VUE_MIGRATION_PLAN.md)、scope/main.py、scope/config/settings.py、现有 scope/ui | 草稿与生效、配置回读/恢复、非阻塞请求、浏览器断连 |
+| UI/配置/服务化 | [迁移计划](doc/project/VUE_MIGRATION_PLAN.md)、scope/main.py、scope/application.py、scope/web.py、scope/config/settings.py、frontend/ | 草稿与生效、配置回读/恢复、非阻塞请求、客户端取消/超时、浏览器断连与每连接队列有界 |
 | 测试与证据 | [回归职责](doc/guides/REGRESSION_TESTS.md)、scripts/run_offline_tests.py、[ART 验收](doc/guides/ART_ACCEPTANCE.md) | 分类映射、导入/网络隔离、真实接口与现场授权 |
 
 - 跨模块重构或改动安全/持久化边界后做有界审查：只检查本次调用链及相邻边界的权威状态、重复机制、取消/超时、退出清理与证据去向；不要升级成全仓审计或全量回归。
 - 代码与测试变化同步更新当前架构和接口；提案不是已实现契约，邻仓代码不证明本项目部署行为。严格区分静态检查、离线模拟、浏览器流程和实机观察。
-- Vue 项目实际建立后，对变更运行项目声明的类型检查、构建与必要浏览器流程；当前没有 frontend 时不执行不存在的命令。Python 保持本仓 `.venv` 和离线入口，不照搬邻仓 uv/回归脚本。
+- Vue 项目已建立于 `frontend/`；对变更运行项目声明的类型检查、构建与必要浏览器流程，静态资源需先构建再启动 Python 服务。Python 保持本仓 `.venv` 和离线入口，不照搬邻仓 uv/回归脚本。
 - 交付前复查 `git status --short`、`git diff --check`，说明改动、实际验证范围及结果、耗时、未执行项和原因。文档只报告文档校验，不把历史测试数计作本次通过；有验收结论时附版本、工作区差异、输入和环境。
 
 ## Forbidden Patterns
 
-- No direct hardware control from `DevicePanel` or `ScopeApp`.
+- No direct hardware control from Web handlers, `ScopeApplication` callers or Vue.
 - No runtime polling of UI state as the long-term mechanism for measurement specs.
-- No new long-running work in the Qt main thread.
+- No new long-running work in the Web request/event loop, ASGI WebSocket send path or device thread.
+- No Qt/PyQt6/pyqtgraph/qasync imports or dependencies, `scope/ui/` restoration, `UIBridge`/MainWindow/ScopeApp compatibility layer, or second backend.
 - No broad rewrites unrelated to the requested change.

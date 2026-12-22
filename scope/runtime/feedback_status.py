@@ -1,7 +1,7 @@
 """
 FeedbackStatusSnapshot — feedback.status topic 载荷
 
-FeedbackManager 周期发布，通过 UIBridge 交付到 Qt 主线程。
+FeedbackManager 周期发布，由后台状态锁存与 Web 显示投影消费。
 """
 
 from __future__ import annotations

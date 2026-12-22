@@ -188,6 +188,10 @@ class DeviceManager:
             if not recovery or recovery.attempted or recovery.failed or self._stopping.is_set():
                 return
             recovery.attempted = True
+            if self._mock:
+                # 显式 mock 永不构造 ART；模拟会话故障只进入人工处理，不能自动切换硬件。
+                self._fail_recovery("显式模拟模式禁止构造 ART 设备", "模拟会话故障不自动切换到硬件")
+                return
             old, self._session = self._session, None
             if self._status.state == State.STALLED:
                 self._transition(State.RECOVERING, "正在自动重连 1/1")
@@ -248,12 +252,14 @@ class DeviceManager:
             status = self.status
             if self._stopping.is_set():
                 return change.result("shutdown", "正在退出，未执行", status)
-            if status.state == State.STOPPED:
-                return change.result("unavailable", status.message, status)
-            if self._mock:
-                return change.result("mock", "显式模拟模式禁止访问 ART 硬件", status)
             if change.action not in ("apply", "test", "retry"):
                 return change.result("invalid", "未知设备命令", status)
+            if self._mock and change.action != "apply":
+                return change.result("mock", "显式模拟模式禁止访问 ART 硬件", status)
+            # 服务化入口关闭了自动 start：STOPPED 时只允许显式 apply 首次启动，
+            # test/retry 仍需已有会话或故障上下文。
+            if status.state == State.STOPPED and change.action != "apply":
+                return change.result("unavailable", status.message, status)
             if change.action == "retry" and not status.requires_attention:
                 return change.result("invalid", "当前不处于等待人工处理的故障状态", status)
             try:
@@ -287,17 +293,34 @@ class DeviceManager:
                 return change.result("shutdown", "正在退出，未应用", self._status)
             old, self._session = self._session, None
             previous = self._settings
-            self._transition(State.RECONFIGURING, "正在重建采集设备")
+            # 首次显式 apply 尚未启动过采集，_activate 直接从 STOPPED 进入 STARTING。
+            if self._status.state != State.STOPPED:
+                self._transition(State.RECONFIGURING, "正在重建采集设备")
         if old is not None and (error := self._release(old.device)):
             with self._lock:
                 if self._stopping.is_set():
                     return change.result("shutdown", error, self._status)
+                if self._mock:
+                    self._transition(State.ERROR, f"旧模拟会话无法释放，已停止。{error}")
+                    return change.result("failed", self._status.message, self._status)
                 self._begin_recovery(error)
                 self._fail_recovery("旧设备无法释放，已停止恢复")
                 status = self._status
             return change.result("failed", status.message, status)
 
-        status = self._activate("art", settings, "新配置已启动采集", commit=True)
+        status = self._activate(
+            "simulator" if self._mock else "art",
+            settings,
+            "新配置已启动模拟采集" if self._mock else "新配置已启动采集",
+            commit=True,
+        )
+        if self._mock:
+            # 显式 mock 只管理模拟器会话；失败后绝不进入 ART 恢复路径。
+            if status.state == State.SIMULATING:
+                return change.result("applied", status.message, status)
+            if self._stopping.is_set():
+                return change.result("shutdown", "退出期间已中止重配", status)
+            return change.result("failed", status.message, status)
         if status.state == State.HEALTHY:
             return change.result("applied", status.message, status)
         if self._stopping.is_set():
@@ -322,6 +345,8 @@ class DeviceManager:
             self._transition(State.STARTING, "正在启动采集", source=source)
         device = None
         try:
+            if source == "art" and self._mock:
+                raise RuntimeError("显式模拟模式禁止构造 ART 设备")
             device = (self._art_factory(**settings.params) if source == "art"
                       else self._simulator_factory())
             session = _Session(device, source, awaiting_frame=awaiting_frame)

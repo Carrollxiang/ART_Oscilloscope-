@@ -96,6 +96,15 @@ class MeasurementProcessor:
     @property
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def state_snapshot(self) -> tuple[MeasurementStatus, tuple[MeasurementSpec, ...]]:
+        """在同一把锁内返回当前版本与完整定义，避免读到跨提交拼接的组合。
+
+        ``MeasurementStatus`` 是不可变值对象，返回的规格元组也是只读副本；
+        调用方无需再次拼装两个属性的快照。
+        """
+        with self._lock:
+            return self._status, tuple(self._specs)
     
     def set_specs(self, specs: list[MeasurementSpec]) -> MeasurementStatus:
         """原子替换。标量变化同时改变引用它的比值版本，保留无关项的历史。"""

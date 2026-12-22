@@ -1,7 +1,7 @@
 """
 RuntimeMetricsSnapshot — runtime.metrics topic 载荷
 
-ScopeApp 周期聚合各 worker 的 metrics 并发布。
+ScopeApplication 周期聚合各后台 worker 的 metrics 并发布，不依赖 UI 桥接。
 """
 
 from __future__ import annotations
@@ -19,6 +19,5 @@ class RuntimeMetricsSnapshot:
     config_worker: dict
     measurement_config_worker: dict
     feedback_command_worker: dict
-    ui_bridge: dict
     timestamp: float = field(default_factory=time.monotonic)
     device: dict = field(default_factory=dict)

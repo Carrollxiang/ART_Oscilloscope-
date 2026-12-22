@@ -24,7 +24,7 @@ def continuous_block_size(record_length: int) -> int:
 
 @dataclass
 class DeviceConfig:
-    """采集设备配置参数 (默认值与 ScopeApp 运行时一致: 16ch/15k/30kSa/s)"""
+    """采集设备配置参数 (兼容配置默认值: 16ch/15k/30kSa/s)"""
     sample_rate: float = 30_000           # 采样率 (Sa/s)
     channels_enabled: list[int] = field(default_factory=lambda: list(range(16)))
     vertical_ranges: list[float] = field(default_factory=lambda: [5.0] * 16)

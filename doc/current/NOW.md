@@ -4,15 +4,43 @@ status: active
 scope: project.current-state
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-21"
-applies_to: master@9f6e579 plus 2026-12-21 working tree including bounded hardware recovery and plateau diagnostics
+last_verified: "2026-12-23"
+applies_to: codex/vue first-stage working tree (ScopeApplication + Starlette Web + Vue, Qt removed); offline/TestClient/build/real-browser/clean-Qt-free-env evidence only
 source: project-maintained
-source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
+source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
 
 # 当前项目状态
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md) 及 [EventBus 规范](../specs/EVENTBUS_SPEC.md) 为准。
+
+## 2026-12-22 第一阶段服务化与 Qt 删除（V1–V5，工作树，离线证据）
+
+本节是当前架构状态；下方 2026-12-21 及更早的日期记录保留当时行为与证据，不代表现行入口或测试清单。第一阶段 V1–V5 已完成实现、测试/依赖/文档收敛与 lead 集成复核（真实 Edge 浏览器闭环、无 Qt 全新临时 venv 可运行、最终勾选见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)）；第二阶段能力缺口仍保留在待办，第一阶段仍不是现场可替代版本。
+
+- **独立 Python 运行时**：新增 [scope/application.py](../../scope/application.py) 的 `ScopeApplication`，统一装配 EventBus、设备/测量/反馈服务、RPyC、异步消费者/监控/指标和后台状态锁存。`start()` 不自动应用配置、不打开 ART/模拟器、不放行真实输出；设备线程以 `ConfigWorker(auto_start=False)` 运行，首次显式 apply 才启动会话。`stop()` 幂等，按依赖关闭入口、完成回执、停止线程并等待设备释放。`scope/main.py` 改为独立服务入口（`--mock/--no-rpyc/--rpyc-host/--rpyc-port/--host/--port`，仅回环，缺前端构建资源时启动前失败）；根 [main.py](../../main.py) 只转发；`scope/__init__.py` 不导入 UI/重型模块。
+- **显式 mock 与安全边界**：`--mock` 的 apply 只启动 `SimulatorDevice`，绝不构造 ART；`test`/`retry` 仍拒绝 mock 硬件访问；非 mock 首次 apply 只走受隔离替身验证的 ART 路径，失败不构造模拟器。`DeviceManager` 保留一次自动恢复、首帧确认、过期/代次/释放失败与输出许可契约；`MeasurementProcessor.state_snapshot()` 在同一把锁内返回匹配的 `MeasurementStatus` 与完整定义，`runtime.metrics` 不再要求 `ui_bridge` 字段。第一阶段不自动恢复 `feedback_workers`，无真实输出放行。
+- **配置数据层**：`scope/config/settings.py` 新增 `SettingsStore`（显式注入 `user_path`/`project_default_path`），保留旧 `channels/device/measurements/feedback_workers` 可读；用户文件优先、缺失时才用项目默认；用户文件缺 `feedback_workers` 键时仅该段回退默认，显式 `[]` 保留；未知/未编辑字段保留；读取不写文件/不应用；保存原子替换并保留 `.bak`，校验/写失败不损坏旧文件；`ConfigManager` 仅保留数据方法。
+- **Web 接口**：新增 [scope/web.py](../../scope/web.py) 的 `create_web_app(app, *, static_dir=None, settings=None, action_timeout_s=10.0, session_token=None)`。同源静态托管与 `GET /api/state`、`POST /api/device/apply`、`PUT /api/measurements`、`GET/PUT /api/config`、`WS /api/stream`；写请求校验 cookie+`X-Scope-Token`+Origin（无 Origin 的本地客户端允许），WS 校验 cookie/Origin 与 `channels/points/hz` 范围；JSON 严格拒绝畸形/NaN/Infinity/超长/未知字段；等待原 completion 使用 `asyncio.shield`，超时 504 `outcome=unknown`、客户端取消均不取消/提前完成核心 Future；每连接独立有界队列、线程安全合并唤醒（每条连接至多一个待执行回调）、按代次/测量版本过滤、超时关闭连接并退订。`decimate_extrema` 为独立保极值显示抽取（非有限→None、长度硬上限、不修改输入）。
+- **Vue 前端与静态资源**：`frontend/` 建立 Vue 3 + Vite + TypeScript 单页应用（设备草稿/显式应用、通道选择波形、Mean 编辑、配置保存/回读、连接/结果未知提示），顶部范围/页脚按服务端 `mock` 显示准确的设备访问提示（模拟模式仅模拟器、硬件模式显式 apply 会连接真实 ART、未知模式不作安全假定），构建产物 `frontend/dist/` 由 Python 服务同源托管；缺构建资源时服务明确失败。`start.bat`/`start_mock.bat` 使用 `.venv\Scripts\python.exe`；`.gitignore` 忽略 `frontend/node_modules/` 并保留构建产物。
+- **Qt 删除与依赖/脚本**：删除 `scope/ui/**`（MainWindow/UIBridge/WaveformView/MiniChart/panels/.ui）及绑定实现的测试（`test_channel_panel.py`、`test_measurement_panel.py`、`test_feedback_panel.py`、`test_device_config_ui.py`、`e2e/test_scope_flow.py`）；`scope/main.py`、`scope/__init__.py`、测试夹具、运行器均无 Qt。`pyproject.toml`/`requirements*.txt`/`uv.lock` 移除 PyQt6/pyqtgraph/qasync 与 ui extra，核心依赖加入 starlette/uvicorn/websockets；`requirements-dev.txt` 增加 TestClient 所需 httpx。`scripts/mem_profiler.py` 改为无 Qt 的 `ScopeApplication` 内存/队列/指标观察；`scripts/run_offline_tests.py` 去掉 Qt 环境与旧 ui/e2e-ui 组，登记 application/web/config/e2e-web 等分组并纳入 `feedback-rpyc` 线程审计。ART 验收脚本与核心/PID/反馈/发送器/安全测试保留。
+- **测试迁移与新增**：新增 `tests/test_application.py`、`tests/test_web.py`、`tests/test_display_decimation.py`、`tests/e2e/test_web_flow.py`；改写 `test_config_manager.py` 为 `SettingsStore`/旧文件行为；`test_feedback_safety.py`、`test_feedback_rpyc_server.py`、`test_plateau_measurement.py` 去掉 Qt/ScopeApp 依赖并保留安全/协议/核心行为；`test_device_manager.py` 更新显式 mock apply 语义（apply 只启模拟器且不触 ART；test/retry 仍 mock）；`test_offline_tests.py` 校验新分类、无旧 ui 组与线程审计。删除/承接对照见 [回归职责](../guides/REGRESSION_TESTS.md#qt-删除与有效行为去向)。
+
+**本次实际验证（2026-12-22，离线/回环，不连接真实 ART/目标、不触碰 `~/.digital_scope` 或现场 logs/证据）**：工作树基线 `aae8e5fa8c53e45dad429e1846c42fefccb965c1`，以下为实际执行的定向范围与结果，不是完整回归或实机验收：
+
+- 运行器 `--list`：exit 0，0.23s，列出 14 个主分类（27 个测试模块）；旧 `ui`/`e2e-ui` 组已移除。
+- `-m scripts.run_offline_tests --group tooling`：**9 passed in 0.14s**（墙钟 0.64s）；`--group application`：**5 passed in 1.56s**（墙钟 2.09s）；`--group web`（test_web + test_display_decimation）：**42 passed in 9.67s**（墙钟 10.15s，1 个 StarletteDeprecationWarning 提示 TestClient 的 httpx 兼容层，非失败）；`--group config`：**17 passed in 0.18s**（墙钟 0.67s）；`--group e2e-web`（真实 HTTP/WS TestClient 闭环）：**1 passed in 1.66s**（墙钟 2.26s）。
+- 迁移相关核心定向文件 `tests/test_feedback_safety.py tests/test_feedback_rpyc_server.py tests/test_plateau_measurement.py tests/test_device_manager.py`：**135 passed in 3.75s**（墙钟 4.25s）；ART 验收回归 `tests/e2e/test_art_acceptance.py`：**31 passed in 10.96s**（墙钟 11.56s），确认删除 UI 未破坏验收工具/报告复核；`python -m scripts.art_acceptance --config config/default_config.json` 预检只输出 `mode=plan`、`manual_acceptance=pending`，exit 0（1.3s），未打开 ART。
+- 无 Qt 导入验证：在临时 `sitecustomize` 中阻止 `PyQt6/PyQt5/PySide6/pyqtgraph/qasync` 导入后，以离线运行器执行 `--group application --group web --group e2e-web`：**48 passed in 12.74s**（墙钟 13.43s）。另在阻止 Qt 与可选组 `serial/pymodbus/usb/scipy/h5py/httpx` 的隔离进程中，以默认安装依赖（含基础 rpyc）真实运行 `ScopeApplication(mock=True, rpyc_enabled=False)`：启动保持 stopped→显式 apply→simulating、收到 fitted `Vpp=2.0565`→停止退出、线程清空，exit 0（0.78s）；`--host 0.0.0.0` 被入口拒绝（exit 2），`main.py --help` exit 0。
+- 初轮 lead 集成定向复核：使用项目 `.venv` 执行离线运行器选择 `--group application --group web --group config --group e2e-web --group tooling` 及相邻核心文件 `tests/test_device_manager.py tests/test_measurement_control.py tests/test_feedback_safety.py tests/test_feedback_rpyc_server.py tests/test_plateau_measurement.py`：**235 passed, 1 warning in 25.73s**（墙钟 27.64s；warning 仅为 Starlette TestClient 的 httpx 弃用提示）。该范围覆盖本次新增服务/Web/配置/E2E 与设备生命周期、测量控制、反馈安全和 RPyC 相邻边界；未运行全量。
+- 2026-12-23 审阅修正复核（3 项 P2）：① `MeasurementProcessor.state_snapshot()` 在同一锁内返回版本与完整定义，`ScopeApplication.authoritative_state()` 只使用该配对，新增并发提交一致性回归；② WebSocket 每条连接用线程安全 `_WakeCoalescer` 合并尚未处理的唤醒，至多一个待执行 `call_soon_threadsafe` 回调，新增多线程高扇出回归；③ Vue 顶部和页脚按服务端 `mock` 动态显示访问范围：mock 仅模拟器、hardware 明确显式 apply 会连接并配置真实 ART 且可能中断采集、未知不作安全假定，真实 Edge smoke 注入 `mock=false/null` 验证且全程无写请求。复核命令：`-m scripts.run_offline_tests --group application --group web --group config --group e2e-web tests/test_measurement_control.py` → **94 passed, 1 warning in 18.19s**（墙钟 18.81s）。`npm run typecheck` / `npm run build` 通过（27 modules，519ms；`dist/index.html` 1.36 kB、CSS 27.92 kB、JS 189.81 kB）。
+- 前端与真实浏览器（审阅修正后）：`npm run smoke` 用系统 Edge + Playwright-core 驱动真实模拟服务（`--mock --no-rpyc`、随机回环端口、隔离临时 USERPROFILE/cwd、浏览器侧仅注入 504/拒绝/旧代次/模式状态等测试消息），**221 项断言全部通过，墙钟 31.07s**；覆盖启动只读不自动应用、mock/硬件/未知模式访问范围、完整设备草稿/显式 apply、波形与通道 WS 重连、Mean 增改删/完整快照提交/版本读数配对、配置草稿保存/回读、重启新实例回读不自动应用/显式重新应用、390px/无障碍/无控制台异常。最近临时目录 `C:\Users\79262\AppData\Local\Temp\scope-vue-smoke-8CSJwX`（截图、日志、临时用户配置，不在仓库/真实用户目录）。
+- 干净无 Qt 环境实际闭环：用 `.venv\Scripts\python.exe -m venv` 新建临时 venv `C:\Users\79262\AppData\Local\Temp\scope-noqt-14e62149875448079a26bbe63108fb3b`，`pip install -e .` 按基础依赖安装；检查 `PyQt6/PyQt5/PySide6/pyqtgraph/qasync` 均不可发现，`scope/application/web`、Starlette/Uvicorn/WebSockets/RPyC 可导入。以该解释器经 `SCOPE_PYTHON` 在审阅修正后再次运行同一真实 Edge 浏览器 smoke：**221 项断言全部通过，墙钟 30.88s**（临时目录 `C:\Users\79262\AppData\Local\Temp\scope-vue-smoke-OnRHXf`）；这验证了“未安装 Qt 的环境实际启动→显式采集/编辑→保存→重启回读→退出清理”，仍非实机验收。未运行 wheel 安装交付或现场切换。
+- 依赖/脚本：`uv lock` 成功（Resolved 28 packages；移除 PyQt6/pyqtgraph/qasync，基础依赖含 `rpyc>=5.3`、`starlette`、`uvicorn`、`websockets`），`uv lock --check` exit 0；`scripts/mem_profiler.py` 去除 Qt monkey-patch 后短时 mock 诊断 exit 0（metrics=3、latest_seq=4）；改动脚本 `py_compile` exit 0。
+- 文档：`scripts/validate_doc_governance.ps1` 通过（2 根控制文档、29 份受治理 Markdown、0 非 Markdown 资源、9 个 active canonical scope）；`git diff --check` exit 0。
+- **未执行**：`--full`、裸 pytest/全部 tests、真实 ART/AD9910/RTMQ/DAC/反馈目标连接、实机长跑、物理闭环验收、性能基线对照、wheel/部署安装交付。定向/离线/TestClient/浏览器 mock/干净 venv 结果不代表完整基线重新通过或硬件验收。
+
+**证据边界**：本轮未运行 `--full`/裸 pytest/全部测试，未连接真实 ART、AD9910、RTMQ、DAC 或反馈目标；真实浏览器 smoke 与干净 venv 只覆盖隔离 mock 服务，不替代物理/实机验收，定向通过不表示全量基线重新通过。第二阶段能力与遗留缺口见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)；旧 Qt 行为与完整基线仅作为历史由 Git 与下方日期记录追溯。
 
 ## 工程原则与迁移估算更新（仅文档）
 
@@ -20,7 +48,7 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 
 ## Vue 替换 Qt 规划（仅文档）
 
-已创建 `codex/vue` 分支（起点 `master@c6eabe117fe05bfa8923c659c46b11bd5f5d20e7`），细化实施包 V1–V5、接口草案、状态/配置与测试迁移边界。已按最终移除 Qt 的目标重写 [迁移提案](../project/VUE_MIGRATION_PLAN.md)：Python 核心独立服务化，Vue 承担交互，第一阶段即打通无 Qt 的采集/测量编辑与配置回读。该方向取代此前保留双界面的提案；当前运行实现仍为 Qt，尚未抽取新应用运行时、增加 Web 接口或创建 Vue 项目。本次文档治理校验与 git diff --check 通过，未执行运行时测试或硬件操作；实施项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)，本条不刷新既有测试基线。
+以下为 2026-12-21 规划阶段的历史记录：当时已创建 `codex/vue` 分支（起点 `master@c6eabe117fe05bfa8923c659c46b11bd5f5d20e7`），细化实施包 V1–V5、接口草案、状态/配置与测试迁移边界，并按最终移除 Qt 的目标重写 [迁移提案](../project/VUE_MIGRATION_PLAN.md)。该方向取代此前保留双界面的提案。**该“仅文档、运行实现仍为 Qt”的状态已被本页顶部 2026-12-22 第一阶段实现取代**；实施项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)，本条不刷新既有测试基线。
 
 ## 2026-12-21 功能分类与定向回归策略（工作树）
 
@@ -74,7 +102,7 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 
 - 桌面端与[采集验收工具](../../scripts/art_acceptance.py)共用[运行时 topic 注册](../../scope/runtime/topics.py)。预检和报告复核均不打开设备。实机入口从首个会话使用指定配置，禁用模拟回退，不创建反馈服务。自动检查与实物签字分开，见 [ART 采集验收](../guides/ART_ACCEPTANCE.md)。
 - 启动和文件加载按对应测量回执恢复反馈。消费者核对测量版本并校验整批任务，过期或无效批次保留原任务。显式空列表不再引入项目默认目标。新的本地编辑可取消未投递的恢复。反馈回执确认实际命令队列是否接收，旁听队列无法掩盖投递失败。
-- [离屏 Qt 流程](../../tests/e2e/test_scope_flow.py)覆盖反馈新增、编辑、暂停、恢复、移除、保存加载、测量类型和时间窗变更、同一 key 读数一致、延迟回执、文件确认与设备换代。替身驱动覆盖正常等待触发、读取停滞、静默恢复、重配回滚和模拟回退。输出断言观察模拟发送器调用。
+- 迁移前离屏 Qt 流程（`tests/e2e/test_scope_flow.py`，已随 Qt 删除；历史）覆盖反馈新增、编辑、暂停、恢复、移除、保存加载、测量类型和时间窗变更、同一 key 读数一致、延迟回执、文件确认与设备换代。替身驱动覆盖正常等待触发、读取停滞、静默恢复、重配回滚和模拟回退。输出断言观察模拟发送器调用；其第一阶段替代见 [e2e/test_web_flow.py](../../tests/e2e/test_web_flow.py)。
 - [采集验收用例](../../tests/e2e/test_art_acceptance.py)使用[替身 Task](../../tests/e2e/conftest.py)，运行实际 ArtDevice、触发检测、设备和测量线程，覆盖两种模式起点、逐通道帧与测量配对、缺驱动、非有限值、异常形状、监控任务退出、回滚失败、中断、关闭或证据写入失败，以及混批、缺项与过期帧复核。仓库默认 JSON 实际仅运行预检，得到 `continuous → finite → continuous` 计划。
 - 项目解释器 `.\.venv\Scripts\python.exe` 为 CPython 3.11.13。使用 [离线入口](../../scripts/run_offline_tests.py)运行 `-m scripts.run_offline_tests --e2e`，连续三轮各 **43 项通过**（25.34 s、25.50 s、25.62 s）。`-X utf8 -m scripts.run_offline_tests` 完整回归首次 **568 passed in 43.48s**。补充复核参数互斥和清理统计一致性检查后，同命令复跑 **568 passed in 42.77s**，按指南单独运行 `-X utf8 -m scripts.run_offline_tests --e2e` 得到 **43 passed in 25.31s**。相对第四阶段新增 61 项，包含上述 43 项端到端用例。离屏 Qt、asyncio 调试、RuntimeWarning 升级为错误，独立临时目录。测试进程禁止加载真实 artdaq 和非回环连接，退出未发现六类运行线程残留。
 - 文档治理及 `git diff --check` 通过。PowerShell 解析了根 README、环境和验收指南里的 13 个代码块，实机步骤只做语法核对。按 Python 3.10 语法解析本工作树变动的 Python 文件，核对注册、AGENTS 和 EventBus 规范的 12 个 topic 一致。语法核对不代表在 Python 3.10 上执行了回归。
@@ -93,12 +121,12 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 - 第一、二阶段完成时全量离线回归 375 项通过。设备安全、通道隔离、远程权限和连接池四组测试曾连续复跑三次，每次 78 项通过。
 - 第三阶段完成时全量离线回归 441 项通过，新增 66 项用例。最终将 `test_art_device`、`test_device_manager`、`test_device_config_ui` 和 `test_feedback_safety` 连续复跑三次，每次 **111 项通过**（6.86 s、6.39 s、6.83 s）。每轮退出前检查 `scope-device`、`art-acquire`、`art-reconnect`、`sim-trigger`、`measurement-processor` 和 `async-worker`，均未见存活的同名线程。用离屏 Qt 查看 1024×720、1366×768、1920×1080 三种尺寸下的设备页。
 - 另做一次离线并发验证，复用假驱动和实际容量为 8 的命令队列。5 轮、每轮 6 个线程各提交 80 次，两轮在队列排空前触发退出。2,400 个请求均匹配唯一终态，173 次应用、2,212 次立即拒绝、15 次退出中止。核对了请求编号、配置副本、版本递增和句柄释放。该次刻意制造队列拥塞，计数不代表设备吞吐量。
-- 第三阶段覆盖 [设备状态机与配置回执](../../tests/test_device_manager.py)、[Qt 配置应用与无帧状态显示](../../tests/test_device_config_ui.py)、[ART 重试与关闭](../../tests/test_art_device.py)。
+- 第三阶段覆盖 [设备状态机与配置回执](../../tests/test_device_manager.py)、迁移前 Qt 配置应用与无帧状态显示（`tests/test_device_config_ui.py`，已删除；现由 Web/应用测试承接）和 [ART 重试与关闭](../../tests/test_art_device.py)。
 - 第四阶段新增 66 项用例。将 `test_measurement_control`、`test_measurement_config_worker`、`test_measurement_panel`、`test_device_config_ui`、`test_device_manager`、`test_art_device`、`test_feedback_safety` 和 `test_feedback_isolation` 连续复跑三次，每次 **216 项通过**（9.86 s、9.53 s、10.02 s），退出前均未发现上述运行线程残留。AGENTS 中的 12 个 topic 与实际注册一致，队列容量和淘汰策略也与 EventBus 规范逐项相符。
 - 第四阶段的 [测量控制回归](../../tests/test_measurement_control.py) 覆盖双队列淘汰与拒绝、并发退出、重复请求、取消等待、计算跨版本及比值依赖。离屏 Qt 测试连续移除 13 项，确认无新帧时绘图对象、图例和缓存均清空。验证进程单独加载系统微软雅黑，核对 1024×720、1366×768、1920×1080 下的测量回执与重试入口。
 - 实际 EventBus 容量下并发验证测量提交共 10 轮，每轮 6 个线程各提交 80 次，4 轮中途退出。4,800 个请求各有唯一终态，132 次应用、3,681 次被后续快照替代、987 次退出中止。正常结束的每轮最终规格都匹配最后一次提交。计数受线程调度影响，仅验证拥塞时的行为。
 - 使用假 ART 驱动、真实 Qt 定时器和单调时钟进行一次断流验证。默认时限 5.5 s，本次约 5.55 s 观察到 `stalled`。恢复后读数由 0.25 更新至 0.75，设备先后进入 `starting → healthy → stalled → healthy → stopping → stopped`，退出时无残留工作线程。此观察不代表实机响应时间或调度上限。
-- 其他验证覆盖 [模拟器与离屏 Qt、设备与输出许可](../../tests/test_feedback_safety.py)、[慢目标、无效帧淘汰与十通道隔离](../../tests/test_feedback_isolation.py)、[真实回环 RPyC 与双向 TLS](../../tests/test_feedback_rpyc_server.py)、[连接回收](../../tests/test_rpyc_pool.py) 和 [反馈卡片](../../tests/test_feedback_panel.py)。使用实际模拟器和 ART、目标设备替身，未连接 ART、AD9910、RTMQ 或 DAC，未进行跨主机或物理闭环验收。
+- 其他验证覆盖 [模拟器与设备输出许可](../../tests/test_feedback_safety.py)、[慢目标、无效帧淘汰与十通道隔离](../../tests/test_feedback_isolation.py)、[真实回环 RPyC 与双向 TLS](../../tests/test_feedback_rpyc_server.py)、[连接回收](../../tests/test_rpyc_pool.py)；迁移前反馈卡片测试（`tests/test_feedback_panel.py`）已随 Qt 删除。使用实际模拟器和 ART、目标设备替身，未连接 ART、AD9910、RTMQ 或 DAC，未进行跨主机或物理闭环验收。
 
 ## 历史基线与证据
 
@@ -135,7 +163,7 @@ Ad9910Sender 现在检查 set_frequency、set_amplitude、adjust_amplitude 的�
 
 2026-10-05 工作树修改：反馈面板生成新增 `wN` 时跳过状态快照和卡片中已占用的编号，修复加载配置后计数器从零开始导致重复 ID、确认后没有新增卡片的问题。保留递增计数器，连续新增不依赖状态刷新。
 
-新增 [反馈面板回归](../../tests/test_feedback_panel.py) 覆盖用户编号 `0,2,6,7,8,9,12,13,1,3,4,5`、加载后计数器为零/六、连续占用编号及空列表；通过实际 UI 新增命令与 FeedbackCommandWorker/Manager 验证新增成功。专项 **4 passed**；完整离线回归 **221 passed in 7.47s**，使用上述项目解释器及专用临时目录命令。未连接硬件。该修复现已提交为 `ccbe2a5`，包含在上方功能基线中。
+迁移前新增反馈面板回归（`tests/test_feedback_panel.py`，已随 Qt 删除）覆盖用户编号 `0,2,6,7,8,9,12,13,1,3,4,5`、加载后计数器为零/六、连续占用编号及空列表；通过实际 UI 新增命令与 FeedbackCommandWorker/Manager 验证新增成功。专项 **4 passed**；完整离线回归 **221 passed in 7.47s**，使用上述项目解释器及专用临时目录命令。未连接硬件。该修复现已提交为 `ccbe2a5`，包含在上方功能基线中；该 UI 行为属第二阶段缺口。
 
 ### 比值测量与 DAC 读取回退
 
@@ -145,15 +173,16 @@ v0.9.2 新增 Ratio 规格、测量面板比值行、同帧标量相除及源 ta
 
 | 范围 | 当前实现 |
 | --- | --- |
-| 数据面 | `RawFrame` → `frame.raw` → `MeasurementProcessor` → `frame.fitted` → UI / 反馈 |
-| 控制面 | `config.change`、`measurement.specs.changed`、`measurement.remove`、`feedback.worker.command` 分别由 runtime worker 消费 |
-| 状态面 | `device.status` 和 `measurement.status` 约束输出，UIBridge 转发设备、测量与反馈状态及 `config.result`、`measurement.result`，`runtime.metrics` 周期聚合发布 |
-| 采集 | DeviceManager 统一会话和配置版本，ART 默认 CONTINUOUS + TriggerDetector 软件触发帧化，保留 FINITE 模式 |
-| 恢复 | 硬件失败记录日志，设备线程自动重连一次；再次失败停止恢复并提示人工处理，无模拟回退或自动重启。恢复后真实输出需手动放行 |
-| 测量 | 时间窗内 Vpp、Vmax、Vmin、Mean；两个标量的同帧 Ratio |
+| 数据面 | `RawFrame` → `frame.raw` → `MeasurementProcessor` → `frame.fitted` → `ScopeApplication` 锁存 / WebSocket 显示投影 / 反馈 |
+| 控制面 | `config.change`、`measurement.specs.changed`、`measurement.remove`、`feedback.worker.command` 分别由 runtime/命令 worker 消费；Web 经共享 Control 提交，HTTP 等待原 completion |
+| 状态面 | `device.status` 和 `measurement.status` 约束输出；`ScopeApplication.authoritative_state()` 锁存状态/最新 fitted，`scope/web.py` 生成 `GET /api/state`/WS `state` 投影，`runtime.metrics` 由后台周期聚合发布 |
+| 采集 | DeviceManager 统一会话和配置版本，ART CONTINUOUS + TriggerDetector 软件触发帧化，保留 FINITE；服务启动/首次 apply 前保持 `stopped` |
+| 恢复 | 硬件失败记录日志，设备线程自动重连一次；再次失败停止恢复并锁存人工处理，无模拟回退/自动重启。恢复后真实输出需手动放行（第一阶段 Web 无放行/retry 操作） |
+| 测量 | 时间窗内 Vpp、Vmax、Vmin、Mean；两个标量的同帧 Ratio；第一阶段 Vue 编辑 Mean 并提交完整快照，Ratio/完整窗口编辑器属第二阶段 |
 | 反馈 | 共享订阅、独立单槽消费、独立 PidController、暂停仍刷新有效读数、无效输入自动暂停、误差保护、趋势自动暂停、发送失败冷却 |
 | 目标 | AD9910、RTMQ、DAC 发送器；DAC B 通道 0–5 V，支持负增益/负 scale |
-| UI | 波形、测量、MiniChart、反馈卡片和参数面板；本地交互用 Qt signals |
+| 界面/入口 | `scope.main` 独立 Python 服务 + Starlette HTTP/WS + Vue 3 SPA（`frontend/`）；Qt UI/依赖/专用脚本已删除；第一阶段缺口见 ACTIVE_TODO |
+| 配置 | `SettingsStore` 读写旧 `channels/device/measurements/feedback_workers` 草稿，原子保存/.bak；配置读取/保存不自动应用 |
 
 ## 证据边界与现存差异
 
@@ -163,6 +192,8 @@ RTMQ 的远端 `set_sideband` 接口与真实服务兼容性、DAC 设备闭环�
 
 当前实现的边界如下。
 
+- 第一阶段只有设备配置/显式应用、模拟采集波形、Mean 编辑、配置保存回读及只读状态/回执；ART 通讯测试/retry、完整测量/Ratio/窗口/趋势/平台提醒和反馈编辑/自动恢复/真实输出放行尚未迁入 Web/Vue，不能用核心保留契约推断这些界面已存在。
+- 浏览器状态/显示以 `GET /api/state`/WS 投影和原 completion 为准；超时与客户端取消只结束等待，核心命令仍可能完成，客户端须把结果视为未知并重读状态，不自动重试。TestClient/ASGI 证据不是真实浏览器或物理链路证据。
 - 应用回执确认驱动已启动采集。切换会中断采集，没有帧边界原子切换、硬件参数读回或首帧有效性保证。通讯测试单独等待新帧。
 - 连续软件触发等待期间可能仍有采样块。有限模式等待外部触发时，正常返回的 DONE 等待无法区分未触发与硬件丢失触发。驱动原生调用若长期不返回，退出只能有界等待。
 - 测量命令按完整快照投递，中间快照可能被替代。结果广播与最新状态的队列均有界。逐请求终态只在进程内有效，不提供崩溃重放。

@@ -1,8 +1,6 @@
 """设备切换、数据来源、输出许可与实际写调用的离线验证。"""
 
 import asyncio
-import json
-import os
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -10,12 +8,10 @@ from unittest.mock import AsyncMock, Mock
 import numpy as np
 import pytest
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
+from scope.application import ScopeApplication
 from scope.hardware.device import DeviceConfig, DeviceHealthEvent
 from scope.hardware.device_settings import default_art_params
 from scope.io.feedback_worker import Ad9910Target, DACTarget, FeedbackConfig, FeedbackWorker, RtmqTarget
-from scope.main import ScopeApp
 from scope.model import RawFrame
 from scope.model.enums import SlotStatus
 from scope.runtime import ConfigChange, FittedSnapshot, MeasurementSpec, PidConfig
@@ -58,10 +54,13 @@ class Device:
 
 
 @pytest.fixture
-def app(monkeypatch):
+def app(monkeypatch, tmp_path):
+    """真实总线/管理器/反馈核心；不启动异步服务线程，仅用隔离驱动启动设备线程。"""
     monkeypatch.setattr("scope.hardware.device_manager.ArtDevice", lambda **kwargs: Device())
     monkeypatch.setattr("scope.hardware.device_manager.SimulatorDevice", lambda: Device("simulator"))
-    app = ScopeApp(rpyc_enabled=False)
+    app = ScopeApplication(
+        rpyc_enabled=False, diagnostic_path=str(tmp_path / "logs" / "hardware.jsonl"),
+    )
     assert app.device_manager.start().output_allowed
     try:
         yield app
@@ -72,7 +71,7 @@ def app(monkeypatch):
 
 def test_rebuild_routes_first_frame_and_health_only_from_current_binding(app):
     old = app.device_manager._session.device
-    queue = app._event_bus.subscribe("frame.raw")
+    queue = app.event_bus.subscribe("frame.raw")
     old_event = old.on_health_event
     old_frame = old.callback
     result = app.device_manager.execute(ConfigChange(DeviceConfig(sample_rate=12000), default_art_params(), 1))
@@ -103,7 +102,7 @@ async def test_rebuild_failure_never_auto_rearms(app, monkeypatch, fail_restore)
     monkeypatch.setattr(app.device_manager, "_art_factory", art_factory)
     sender = AsyncMock()
     monkeypatch.setattr(FeedbackWorker, "_create_sender", lambda self: sender)
-    mgr = app.feedback_mgr
+    mgr = app._feedback_manager
     await mgr.add_worker(output_config())
     worker = mgr._workers["w"]
     assert worker.status == SlotStatus.RUNNING
@@ -134,22 +133,30 @@ def output_config(target=None):
 
 
 @pytest.mark.parametrize("explicit_mock", [True, False])
-async def test_only_explicit_mock_produces_simulated_measurement_and_neither_fault_nor_mock_outputs(monkeypatch, explicit_mock):
+async def test_only_explicit_mock_produces_simulated_measurement_and_neither_fault_nor_mock_outputs(
+    monkeypatch, explicit_mock, tmp_path,
+):
     failed_art = Mock()
     failed_art.open.return_value = False
     art_constructor = Mock(return_value=failed_art)
     monkeypatch.setattr("scope.hardware.device_manager.ArtDevice", art_constructor)
     monkeypatch.setattr("scope.hardware.device_manager.SimulatorDevice", lambda: Device("simulator"))
-    app = ScopeApp(mock=explicit_mock, rpyc_enabled=False)
+    app = ScopeApplication(
+        mock=explicit_mock, rpyc_enabled=False,
+        diagnostic_path=str(tmp_path / "logs" / "hardware.jsonl"),
+    )
     create = Mock(side_effect=AssertionError("simulator must never create a sender"))
     monkeypatch.setattr(FeedbackWorker, "_create_sender", create)
-    manager = app.feedback_mgr
+    manager = app._feedback_manager
     try:
         app.device_manager.start()
         assert not app.device_manager.status.output_allowed
         if explicit_mock:
             result = app.device_manager.execute(ConfigChange(DeviceConfig(), default_art_params(), 1))
-            assert result.outcome == "mock"
+            # 服务化后显式 mock 的 apply 合法地启动模拟器；仍绝不构造 ART 或授予输出许可。
+            assert result.ok and result.outcome == "applied"
+            assert result.status.state == "simulating" and result.status.source == "simulator"
+            assert not result.status.output_allowed
             art_constructor.assert_not_called()
         else:
             assert art_constructor.call_count == 2
@@ -168,7 +175,7 @@ async def test_only_explicit_mock_produces_simulated_measurement_and_neither_fau
         assert "禁止输出" in worker.stop_reason
         if explicit_mock:
             app._processor.set_specs([MeasurementSpec("m", feature="Vmax")])
-            raw, fitted = (app._event_bus.subscribe(t) for t in ("frame.raw", "frame.fitted"))
+            raw, fitted = (app.event_bus.subscribe(t) for t in ("frame.raw", "frame.fitted"))
             app.device_manager._session.device.emit()
             frame = raw.get_nowait()
             app._processor._process_frame(frame)
@@ -181,10 +188,6 @@ async def test_only_explicit_mock_produces_simulated_measurement_and_neither_fau
         else:
             assert manager._workers["display"].frames_processed == 0
             assert worker.last_value is None
-        app._startup_rpyc_ping()
-        app._ping_one_target = Mock()
-        await app._async_rpyc_ping()
-        app._ping_one_target.assert_not_called()
         create.assert_not_called()
     finally:
         await manager.stop()
@@ -193,7 +196,7 @@ async def test_only_explicit_mock_produces_simulated_measurement_and_neither_fau
 
 
 async def test_explicit_rearm_requires_fresh_frame_from_current_art(app, monkeypatch):
-    manager = app.feedback_mgr
+    manager = app._feedback_manager
     sender = AsyncMock()
     monkeypatch.setattr(FeedbackWorker, "_create_sender", lambda self: sender)
     await manager.add_worker(output_config())
@@ -225,7 +228,7 @@ async def test_explicit_rearm_requires_fresh_frame_from_current_art(app, monkeyp
 @pytest.mark.parametrize("reason", ["driver", "stale", "remove", "redefine"])
 async def test_revocation_after_connect_started_blocks_real_sender_write(app, monkeypatch, target, reason):
     """真实 sender + 假连接；覆盖 AD9910 获取代理、DAC 读取、RTMQ 建连期间撤销。"""
-    manager = app.feedback_mgr
+    manager = app._feedback_manager
     status = app._processor.set_specs([MeasurementSpec("m")])
     await manager.add_worker(output_config(target))
     worker = manager._workers["w"]
@@ -278,7 +281,7 @@ async def test_revocation_after_connect_started_blocks_real_sender_write(app, mo
 def test_failed_start_cannot_restore_permission_via_late_health(app, monkeypatch):
     failed = Device()
     monkeypatch.setattr(app.device_manager, "_art_factory", Mock(side_effect=[failed, Device(fail=True)]))
-    queue = app._event_bus.subscribe("frame.raw")
+    queue = app.event_bus.subscribe("frame.raw")
 
     def start():
         failed.on_health_event(DeviceHealthEvent("healthy", 0, "early"))
@@ -302,7 +305,7 @@ def test_processor_rejects_nonfinite_scalars_and_invalid_windows(app, value):
              MeasurementSpec("empty", feature="Mean", start_ms=100),
              MeasurementSpec("good", feature="Mean", channel=1)]
     app._processor.set_specs(specs)
-    queue = app._event_bus.subscribe("frame.fitted")
+    queue = app.event_bus.subscribe("frame.fitted")
     frame = RawFrame(1, np.array([[value], [2.0]]), 30000)
     app._processor._process_frame(frame)
     snapshot = queue.get_nowait()
@@ -317,7 +320,7 @@ async def test_successful_command_requires_manual_resume_and_a_fresh_measurement
     sender = AsyncMock()
     monkeypatch.setattr(FeedbackWorker, "_create_sender", lambda self: sender)
     config_worker = app._config_worker
-    manager = app.feedback_mgr
+    manager = app._feedback_manager
     app._processor.set_specs([MeasurementSpec("m", feature="Vmax")])
 
     async def until(predicate):
@@ -357,58 +360,50 @@ async def test_successful_command_requires_manual_resume_and_a_fresh_measurement
         await manager.stop()
 
 
-def test_mock_app_saved_physical_target_displays_live_data_but_never_connects(monkeypatch, tmp_path):
-    from PyQt6.QtWidgets import QApplication
-    from scope.config.settings import ConfigManager
-
-    qt = QApplication.instance() or QApplication([])
-    path = tmp_path / "mock.json"
-    path.write_text(json.dumps({
-        "measurements": [{"tag": "m1", "channel": 0, "feature": "Vpp"}],
-        "feedback_workers": [{
-            "worker_id": "w1", "measurement_key": "m1",
-            "pid_config": {"preset_value": 4.0, "max_error_ratio": 0},
-            "target": {"type": "Ad9910Target", "ip": "127.0.0.1", "port": 1},
-        }],
-    }), encoding="utf-8")
-    monkeypatch.setattr(ConfigManager, "default_filepath", lambda: str(path))
-    monkeypatch.setattr(ConfigManager, "load_default_measurements", lambda: [])
-    monkeypatch.setattr(ConfigManager, "load_project_default_config", lambda: {})
+def test_mock_application_does_not_restore_arm_or_connect_feedback_targets(monkeypatch, tmp_path):
+    """第一阶段不自动恢复反馈任务：显式 mock 持续出帧也不得创建 sender 或放行输出。"""
     create = Mock(side_effect=AssertionError("unexpected outgoing feedback"))
-    ping = Mock(side_effect=AssertionError("unexpected outgoing probe"))
     monkeypatch.setattr(FeedbackWorker, "_create_sender", create)
-    local = ScopeApp(mock=True, rpyc_enabled=False)
-    monkeypatch.setattr(local, "_ping_one_target", ping)
+    local = ScopeApplication(
+        mock=True, rpyc_enabled=False,
+        diagnostic_path=str(tmp_path / "logs" / "hardware.jsonl"),
+    )
+    params = default_art_params()
+    params.update(ai_channels="ai0:1", trigger_source="ai0")
+    cfg = DeviceConfig(
+        sample_rate=2000, channels_enabled=[0, 1],
+        vertical_ranges=[5.0, 5.0], channel_min_vals=[-10.0, -10.0],
+        channel_max_vals=[10.0, 10.0], trigger_source=0, trigger_level=0.0,
+        trigger_slope="rising", record_length=200,
+    )
     local.start()
     try:
+        change = local.config_control.submit(params, cfg, action="apply")
+        result = change.completion.result(timeout=5)
+        assert result.ok and result.status.state == "simulating"
+        assert result.status.source == "simulator" and not result.status.output_allowed
         deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            qt.processEvents()
-            snapshot = local.main_win.feedback_panel._last_status
-            if snapshot and snapshot.workers and snapshot.workers[0].last_value is not None:
-                break
+        while time.monotonic() < deadline and local.authoritative_state()["latest_fitted"] is None:
             time.sleep(0.01)
-        else:
-            pytest.fail("No measurement reached the restored feedback card")
-        status = snapshot.workers[0]
-        assert status.status == "paused" and "模拟" in status.stop_reason
-        assert status.last_value > 0 and not status.frames_processed
-        local._startup_rpyc_ping()
-        command = local._feedback_control.submit("resume", "w1")
-        assert not command.completion.result(timeout=2)["ok"]
+        state = local.authoritative_state()
+        assert state["latest_fitted"] is not None
+        assert state["device_status"].output_allowed is False
+        feedback = state["feedback_status"]
+        assert feedback is None or feedback.running_count == 0
+        # 第一阶段不自动恢复 feedback_workers；没有 worker 可订阅测量、输出或创建 sender。
+        if feedback is not None:
+            assert feedback.total_count == 0
         create.assert_not_called()
-        ping.assert_not_called()
     finally:
         local.stop()
-        local.main_win.close()
-        local.main_win.deleteLater()
     assert not local._async_thread.is_alive()
+    create.assert_not_called()
 
 
 async def test_silence_pauses_real_output_without_frames_and_requires_manual_rearm(app, monkeypatch):
     sender = AsyncMock()
     monkeypatch.setattr(FeedbackWorker, "_create_sender", lambda self: sender)
-    manager = app.feedback_mgr
+    manager = app._feedback_manager
     await manager.add_worker(output_config())
     await manager.start()
     worker = manager._workers["w"]
@@ -416,7 +411,7 @@ async def test_silence_pauses_real_output_without_frames_and_requires_manual_rea
     session = device._session
     now = time.perf_counter() + device.status.silence_timeout_s
     monkeypatch.setattr(session.stream, "_clock", lambda: now)
-    raw = app._event_bus.subscribe("frame.raw")
+    raw = app.event_bus.subscribe("frame.raw")
 
     async def until(predicate):
         while not predicate():
@@ -452,7 +447,7 @@ async def test_spec_change_pauses_only_affected_outputs_without_frames(app, monk
     sender = AsyncMock()
     monkeypatch.setattr(FeedbackWorker, "_create_sender", lambda self: sender)
     control = app._measurement_config_worker.control
-    manager = app.feedback_mgr
+    manager = app._feedback_manager
     spec = MeasurementSpec("m")
     other = MeasurementSpec("b")
     ratio = MeasurementSpec("r", feature="Ratio", numerator_tag="m", denominator_tag="b")
@@ -493,7 +488,7 @@ async def test_spec_change_pauses_only_affected_outputs_without_frames(app, monk
         await manager.resume_worker("r")
         obsolete = snapshot(initial, m=0.97, b=0.99)
         obsolete.invalid_reasons = {"r": "old reason"}
-        app._event_bus.publish("frame.fitted", obsolete)
+        app.event_bus.publish("frame.fitted", obsolete)
         await asyncio.wait_for(until(lambda: not manager._queue.qsize), 1)
         assert r.status == SlotStatus.RUNNING and m.last_value is None
         sender.adjust_delta.assert_not_called()
@@ -521,7 +516,7 @@ async def test_spec_change_pauses_only_affected_outputs_without_frames(app, monk
 async def test_readded_identical_tag_cannot_restore_previous_armed_worker(app, monkeypatch):
     sender = AsyncMock()
     monkeypatch.setattr(FeedbackWorker, "_create_sender", lambda self: sender)
-    manager = app.feedback_mgr
+    manager = app._feedback_manager
     spec = MeasurementSpec("m")
     app._processor.set_specs([spec])
     await manager.add_worker(output_config())
@@ -542,7 +537,7 @@ async def test_readded_identical_tag_cannot_restore_previous_armed_worker(app, m
 async def test_expired_input_cannot_run_pid_after_waiting_for_send_lock(app, monkeypatch):
     sender = AsyncMock()
     monkeypatch.setattr(FeedbackWorker, "_create_sender", lambda self: sender)
-    manager = app.feedback_mgr
+    manager = app._feedback_manager
     await manager.add_worker(output_config())
     worker = manager._workers["w"]
     status = app.device_manager.status
@@ -565,7 +560,7 @@ async def test_expired_input_cannot_run_pid_after_waiting_for_send_lock(app, mon
 
 
 async def test_display_worker_drops_old_value_on_stall_and_ignores_queued_generation(app):
-    manager = app.feedback_mgr
+    manager = app._feedback_manager
     await manager.add_worker(FeedbackConfig("display", "m", PidConfig(1)))
     worker = manager._workers["display"]
     await manager.start()
@@ -581,7 +576,7 @@ async def test_display_worker_drops_old_value_on_stall_and_ignores_queued_genera
         await manager._dispatch_snapshot(snap)
         assert worker.last_value == 0.9
         from dataclasses import replace
-        app._event_bus.publish("device.status", replace(
+        app.event_bus.publish("device.status", replace(
             original, generation=original.generation + 1, state="stalled", message="no data",
         ))
         await asyncio.wait_for(until(lambda: worker.last_value is None), 1)
@@ -589,7 +584,7 @@ async def test_display_worker_drops_old_value_on_stall_and_ignores_queued_genera
         assert worker.last_value is None and worker.last_error is None
         assert worker.frames_processed == 1
         restored = replace(original, generation=original.generation + 2)
-        app._event_bus.publish("device.status", restored)
+        app.event_bus.publish("device.status", restored)
         await asyncio.wait_for(until(lambda: manager._last_device is restored), 1)
         await manager._dispatch_snapshot(snap)
         assert worker.last_value is None

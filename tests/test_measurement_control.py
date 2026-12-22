@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError, replace
@@ -285,3 +286,50 @@ def test_observer_alone_is_not_a_measurement_consumer(removed_tag):
     assert outcome(command) == "unavailable"
     assert s.results.get_nowait() is command.completion.result()
     assert not observer.qsize
+
+
+def test_state_snapshot_never_pairs_old_revision_with_new_definition():
+    """并发 set_specs 时，一次 snapshot 必须对应同一个 revision 的完整定义。"""
+    s = stack(results=1)
+    processor = s.processor
+    alpha = MeasurementSpec("alpha", channel=0, start_ms=0.0, end_ms=10.0, feature="Mean")
+    beta = MeasurementSpec("beta", channel=1, start_ms=20.0, end_ms=30.0, feature="Mean")
+    total = 1500
+    start = threading.Barrier(2)
+    torn = []
+
+    def write_definitions():
+        start.wait(timeout=2)
+        for index in range(total):
+            processor.set_specs([alpha if index % 2 == 0 else beta])
+            # 让读者在连续提交之间实际取得旧/新版本中间的状态。
+            time.sleep(0)
+
+    writer = threading.Thread(target=write_definitions, daemon=True)
+    writer.start()
+    start.wait(timeout=2)
+    checked = 0
+    while writer.is_alive():
+        status, specs = processor.state_snapshot()
+        revision = status.revision
+        if revision == 0:
+            valid = specs == () and dict(status.tag_versions) == {}
+        else:
+            expected = alpha if revision % 2 == 1 else beta
+            valid = (
+                revision <= total
+                and specs == (expected,)
+                and dict(status.tag_versions) == {expected.tag: revision}
+            )
+        if not valid:
+            torn.append((revision, [spec.tag for spec in specs], dict(status.tag_versions)))
+        checked += 1
+    writer.join(timeout=2)
+    assert not writer.is_alive()
+
+    status, specs = processor.state_snapshot()
+    assert status.revision == total
+    assert specs == (beta,)
+    assert dict(status.tag_versions) == {"beta": total}
+    assert checked > 0
+    assert not torn, f"版本与定义不匹配: {torn[:3]}"

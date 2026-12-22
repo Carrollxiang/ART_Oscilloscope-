@@ -11,9 +11,6 @@ from types import SimpleNamespace
 import pytest
 import rpyc
 
-import os
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-
 from scope.io.feedback_command_worker import FeedbackCommandWorker
 from scope.io.feedback_control import FeedbackControl
 from scope.io.feedback_manager import FeedbackManager
@@ -192,45 +189,51 @@ def test_stop_completes_pending_wait_and_prevents_delayed_start(runtime, monkeyp
     assert not runtime.service.start()
 
 
-def test_default_enabled_and_cli_overrides(monkeypatch):
-    # 仅构造参数/应用，不启动 ScopeApp，不加载现场配置或运行反馈。
-    from scope.main import ScopeApp, build_argument_parser
+def test_default_enabled_and_cli_overrides(tmp_path):
+    # 仅构造参数/应用，不启动服务、不加载现场配置或运行反馈。
+    from scope.application import ScopeApplication
+    from scope.main import build_argument_parser
 
     args = build_argument_parser().parse_args([])
     assert not args.no_rpyc
     assert args.rpyc_host == "127.0.0.1" and args.rpyc_port == 18864
+    assert args.host == "127.0.0.1" and args.port == 8000
     custom = build_argument_parser().parse_args(
         ["--no-rpyc", "--rpyc-host", "127.0.0.1", "--rpyc-port", "19000"]
     )
     assert custom.no_rpyc and custom.rpyc_port == 19000
-    app = ScopeApp(mock=True)
-    assert app._rpyc_server is not None
-    assert app._rpyc_server.host == "127.0.0.1" and app._rpyc_server.port == 18864
-    app._async_loop.close()
-    disabled = ScopeApp(mock=True, rpyc_enabled=False)
-    assert disabled._rpyc_server is None
-    disabled._async_loop.close()
+    app = ScopeApplication(
+        mock=True, diagnostic_path=str(tmp_path / "a.jsonl"),
+    )
+    try:
+        assert app._rpyc_server is not None
+        assert app._rpyc_server.host == "127.0.0.1" and app._rpyc_server.port == 18864
+    finally:
+        app.stop()
+    disabled = ScopeApplication(
+        mock=True, rpyc_enabled=False, diagnostic_path=str(tmp_path / "b.jsonl"),
+    )
+    try:
+        assert disabled._rpyc_server is None
+    finally:
+        disabled.stop()
 
 
-def test_scope_app_lifecycle_with_isolated_configuration(monkeypatch, tmp_path):
-    from PyQt6.QtWidgets import QApplication
-    from scope.main import ScopeApp
-    from scope.config.settings import ConfigManager
+def test_application_lifecycle_keeps_rpyc_setpoint_and_backend_status_without_frames(monkeypatch, tmp_path):
+    """真实 ScopeApplication + RPyC：无采集帧也能更新后台状态；不依赖 Qt 或保存按钮。"""
+    from scope.application import ScopeApplication
+    from scope.io.feedback_worker import FeedbackWorker
 
-    qt = QApplication.instance() or QApplication([])
-
-    monkeypatch.setattr(ScopeApp, "_startup_rpyc_ping", lambda self: None)
-    monkeypatch.setattr(ConfigManager, "load_default_measurements", lambda: [])
-
-    def auto_load(app):
-        app._feedback_control.submit(
-            "add", "w_local", config=FeedbackConfig("w_local", "m1", PidConfig(preset_value=1)),
-        )
-
-    monkeypatch.setattr(ScopeApp, "_auto_load_feedback_workers", auto_load)
     monkeypatch.setenv("SCOPE_RPYC_WRITE_TOKEN", TOKEN)
     monkeypatch.setenv("SCOPE_RPYC_SETPOINT_LIMITS", '{"w_local":[0,5]}')
-    app = ScopeApp(mock=True, rpyc_host="127.0.0.1", rpyc_port=0)
+    monkeypatch.setattr(
+        FeedbackWorker, "_create_sender",
+        lambda self: (_ for _ in ()).throw(AssertionError("没有配置真实输出目标")),
+    )
+    app = ScopeApplication(
+        mock=True, rpyc_host="127.0.0.1", rpyc_port=0,
+        diagnostic_path=str(tmp_path / "logs" / "hardware.jsonl"),
+    )
     ready = threading.Event()
     original_start = app._rpyc_server.start
 
@@ -241,28 +244,37 @@ def test_scope_app_lifecycle_with_isolated_configuration(monkeypatch, tmp_path):
     monkeypatch.setattr(app._rpyc_server, "start", start_server)
     app.start()
     try:
+        assert app.authoritative_state()["device_status"].state == "stopped"
+        added = app.feedback_control.submit(
+            "add", "w_local",
+            config=FeedbackConfig("w_local", "m1", PidConfig(preset_value=1)),
+        )
+        assert added.completion.result(timeout=3)["ok"]
         assert ready.wait(2)
         with rpyc.connect("127.0.0.1", app._rpyc_server.port) as conn:
             result = conn.root.set_feedback_setpoint("w_local", 5, TOKEN)
             assert result["ok"]
-            deadline = time.monotonic() + 2
+            assert result["preset_value"] == 5 and result["max_error_ratio"] == 0.3
+            deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
-                qt.processEvents()
-                snapshot = app.main_win.feedback_panel._last_status
+                snapshot = app.authoritative_state()["feedback_status"]
                 if snapshot and snapshot.workers[0].preset_value == 5:
                     break
                 time.sleep(0.01)
             else:
-                pytest.fail("UI did not receive remote setpoint status")
-            # 原有保存按钮使用的序列化路径保留新设定值与原有保护阈值。
-            path = tmp_path / "saved.json"
-            assert ConfigManager.save_to_file(app.main_win, str(path))
-            saved = ConfigManager.load_json(str(path))["feedback_workers"][0]["pid_config"]
-            assert saved["preset_value"] == 5 and saved["max_error_ratio"] == 0.3
+                pytest.fail("后台状态未收到远程设定值")
+            worker = snapshot.workers[0]
+            assert worker.worker_id == "w_local"
+            assert worker.max_error_ratio == 0.3
+            # 无采集帧、无浏览器连接也保持权威状态；不授予真实输出。
+            state = app.authoritative_state()
+            assert state["device_status"].output_allowed is False
+            assert state["latest_fitted"] is None
+            serialized = app._feedback_manager.get_config()
+            assert serialized[0]["pid_config"]["preset_value"] == 5
+            assert serialized[0]["pid_config"]["max_error_ratio"] == 0.3
     finally:
         app.stop()
-        app.main_win.close()
-        app.main_win.deleteLater()
     assert not app._async_thread.is_alive()
     assert app._async_loop.is_closed()
     assert not app._rpyc_server._thread.is_alive()

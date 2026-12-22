@@ -37,11 +37,33 @@ def test_groups_cover_each_test_module_once():
     assert all(count == 1 for count in assigned.values())
 
 
+def test_groups_reflect_qt_removal_and_migrated_boundaries():
+    from scripts.run_offline_tests import TEST_GROUPS
+
+    assert "ui" not in TEST_GROUPS and "e2e-ui" not in TEST_GROUPS
+    assert TEST_GROUPS["application"] == ("test_application.py",)
+    assert TEST_GROUPS["web"] == ("test_web.py", "test_display_decimation.py")
+    assert TEST_GROUPS["config"] == ("test_config_manager.py",)
+    assert TEST_GROUPS["e2e-web"] == ("e2e/test_web_flow.py",)
+    for stale in ("test_channel_panel.py", "test_measurement_panel.py",
+                  "test_feedback_panel.py", "test_device_config_ui.py",
+                  "e2e/test_scope_flow.py"):
+        assert all(stale not in files for files in TEST_GROUPS.values())
+
+
+def test_runner_thread_audit_covers_service_runtime_threads():
+    from scripts.run_offline_tests import RUNTIME_THREADS
+
+    assert {"scope-device", "sim-trigger", "measurement-processor",
+            "async-worker", "feedback-rpyc", "art-acquire"} <= RUNTIME_THREADS
+
+
 def test_runner_requires_scope_and_rejects_mixed_full_selection():
     from scripts.run_offline_tests import select_targets
 
     for argv in [[], ["tests"], ["--full", "--group", "pid"],
-                 ["--full", "--e2e"], ["--list", "--full"], ["scripts/run_offline_tests.py"]]:
+                 ["--full", "--e2e"], ["--list", "--full"], ["scripts/run_offline_tests.py"],
+                 ["--group", "ui"], ["--group", "e2e-ui"]]:
         with pytest.raises(SystemExit) as exc:
             select_targets(argv)
         assert exc.value.code == 2
@@ -53,6 +75,11 @@ def test_runner_selects_groups_and_nodes_without_duplicate_execution():
     from scripts.run_offline_tests import select_targets
 
     assert select_targets(["--group", "pid", "--group", "pid"]) == ["tests/test_pid_controller.py"]
+    assert select_targets(["--group", "application"]) == ["tests/test_application.py"]
+    assert select_targets(["--group", "web"]) == [
+        "tests/test_web.py", "tests/test_display_decimation.py",
+    ]
+    assert select_targets(["--group", "e2e-web"]) == ["tests/e2e/test_web_flow.py"]
     node = "tests/test_offline_tests.py::test_driver_and_remote_name_resolution_are_blocked"
     assert select_targets([node]) == [node]
-    assert select_targets(["--e2e"]) == ["tests/e2e/test_scope_flow.py", "tests/e2e/test_art_acceptance.py"]
+    assert select_targets(["--e2e"]) == ["tests/e2e/test_web_flow.py", "tests/e2e/test_art_acceptance.py"]

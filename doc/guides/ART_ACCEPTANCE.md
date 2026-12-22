@@ -4,10 +4,10 @@ status: active
 scope: acceptance.art
 authority: supporting
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-21"
-applies_to: master@9f6e579 plus 2026-12-19 working tree, offline verification only
+last_verified: "2026-12-22"
+applies_to: codex/vue first-stage working tree, offline verification only; ART acceptance tool unchanged
 source: project-maintained
-source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
+source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
 
 # ART 采集验收
@@ -16,7 +16,7 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 
 | 步骤 | 会访问 ART | 通过条件 |
 | --- | --- | --- |
-| 离线回归 | 否 | 替身驱动、Qt、命令与错误路径用例通过，进程无残留运行线程 |
+| 离线回归 | 否 | 替身驱动、Web/应用、命令与错误路径用例通过，进程无残留运行线程（不再包含 Qt） |
 | 配置预检 | 否 | 输出 `mode=plan`，操作者核对设备、通道、触发、量程和两种模式 |
 | 自动采集 | 是 | 指定设备完成三段采集，命令、帧和退出符合预期，产生完整的 JSONL |
 | 报告复核 | 否 | `--verify` 返回 0，核对同一 `run_id` 下的自动证据 |
@@ -31,11 +31,11 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --full
 ```
 
-[离线入口](../../scripts/run_offline_tests.py)使用独立 pytest 临时目录、离屏 Qt、asyncio 调试和 Python 审计钩子。测试采用临时配置、模拟器或[厂商 Task 替身](../../tests/e2e/conftest.py)。允许本机回环测试，拒绝加载实际 artdaq 和非回环套接字操作。这些约束只覆盖当前测试进程中受检查的 Python 接口。不要把离线用例产生的临时报告当作实机证据。
+[离线入口](../../scripts/run_offline_tests.py)使用独立 pytest 临时目录、asyncio 调试和 Python 审计钩子（不再设置离屏 Qt）。测试采用临时配置、模拟器或[厂商 Task 替身](../../tests/e2e/conftest.py)。允许本机回环测试，拒绝加载实际 artdaq 和非回环套接字操作。这些约束只覆盖当前测试进程中受检查的 Python 接口。不要把离线用例产生的临时报告当作实机证据。
 
 1. 记录代码版本、工作树差异、解释器、驱动和 DLL 版本。按设备标签与厂商工具核实型号、序列号和系统设备名。使用实际资料确认允许的接线、端接、量程、触发来源和工况，不采用代码中的默认设备名或静态设备信息作为实物确认。
-2. 确认该设备允许停止、重建、驱动重试及可能的复位。关闭同设备的 GUI、诊断和采集程序，隔离作用于实验装置的反馈链路。事先写下每个待验通道的参考波形、预期均值、峰峰值、容差和触发条件。缺少现场条件时停在预检步骤。
-3. 可通过 `& .\.venv\Scripts\python.exe -m scope.main --mock --no-rpyc` 在设备页编辑并另存一份专用 JSON，然后退出 GUI。保留操作员原配置。文件内 `device.params` 提供设备名、AI 范围、端接、读取超时及触发参数，`device.config` 提供采样率、启用通道、每帧点数、模式和各通道量程。设备页的时间长度最终以 `record_length / sample_rate` 为准。请确认文件内的实际数值。
+2. 确认该设备允许停止、重建、驱动重试及可能的复位。关闭同设备的浏览器/GUI、诊断和采集程序，隔离作用于实验装置的反馈链路。事先写下每个待验通道的参考波形、预期均值、峰峰值、容差和触发条件。缺少现场条件时停在预检步骤。
+3. 准备专用 JSON：复制 `config/default_config.json`（或经第一阶段 Vue 服务保存后复制临时用户草稿）到证据目录，按批准工况编辑其中 `device` 段；保留操作员原配置，不要把测试配置写回用户 `~/.digital_scope`。文件内 `device.params` 提供设备名、AI 范围、端接、读取超时及触发参数，`device.config` 提供采样率、启用通道、每帧点数、模式和各通道量程；时间长度最终以 `record_length / sample_rate` 为准。请确认文件内的实际数值，不要通过验收脚本隐含自动应用草稿。
 4. 将专用 JSON 放在已有且可写的证据目录。工具只使用 `device` 段，忽略保存的反馈、显示和测量配置。不要把原始用户配置、令牌、私钥或未经审核的日志放进仓库。
 
 ## 2. 预检与信号准备
@@ -104,7 +104,7 @@ Get-FileHash -LiteralPath $scopeReport -Algorithm SHA256
 
 ## 5. 人工验收与交接
 
-额外 GUI 验收需单独安排。普通 GUI 启动会先尝试默认设备，文件回填仅改草稿。`--no-rpyc` 只关闭入站服务，健康 ART 下可能还有启动目标探测。先核对默认设备、用户配置和项目默认任务，确保测试环境没有未批准的输出或网络目标。禁止与命令行采集同时占用设备。
+额外 Web/浏览器验收需单独安排；第一阶段页面只覆盖模拟配置/波形/Mean/草稿闭环，ART 配置测试/retry 与反馈操作属第二阶段。`scope.main` 启动不自动应用配置/打开设备，只有显式 apply 才尝试 ART；`--no-rpyc` 只关闭入站服务，不解除对 RPyC 包的导入依赖。第一阶段不会自动恢复项目默认/用户草稿中的反馈任务。人工验收前先核对默认设备、用户配置和项目配置文件，确保测试环境没有未批准的输出或网络目标；禁止与命令行采集同时占用设备。
 
 | 项目 | 通过所需人工证据 |
 | --- | --- |

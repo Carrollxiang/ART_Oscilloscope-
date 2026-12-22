@@ -1,22 +1,22 @@
 ---
 kind: reference
-status: proposed
+status: active
 scope: ui.vue-migration
 authority: supporting
 owner: ART Oscilloscope maintainers
-last_verified: null
-applies_to: replace Qt with Vue while retaining Python acquisition and feedback core
+last_verified: "2026-12-23"
+applies_to: codex/vue first-stage implementation (V1–V5 implemented and integration-verified) and stage 2/3 scope; Qt removed
 source: project-maintained
-source_commit: c6eabe117fe05bfa8923c659c46b11bd5f5d20e7
+source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
 
 # Vue 替换 Qt 与 Python 服务化方案
 
-本文为实施提案，尚未修改运行时代码。最终产品只使用 Vue 前端与独立 Python 后端，Qt 退出运行与依赖体系。现状以 [NOW](../current/NOW.md) 为准，实施项统一在 [ACTIVE_TODO](../status/ACTIVE_TODO.md) 维护。
+本文是迁移范围、接口/安全约束与阶段验收依据：最终产品只使用 Vue 前端与独立 Python 后端，Qt 退出运行与依赖体系。**2026-12-22 状态**：第一阶段 V1–V5 已实现并通过集成复核（唯一 `ScopeApplication`、`SettingsStore`、Starlette HTTP/WS、`frontend/` Vue 构建、Qt/依赖/脚本/文档删除与测试迁移；真实 Edge 浏览器 mock 闭环与全新无 Qt 临时 venv 闭环均通过，见 [NOW](../current/NOW.md)）。第二阶段能力尚未开始，第一阶段仍不是现场可替代版本。现状与本次证据只以 [NOW](../current/NOW.md) 为准，未完成项统一在 [ACTIVE_TODO](../status/ACTIVE_TODO.md) 维护；下文“必须/不得”是迁移约束，不代表第二阶段已实现。
 
 ## 分支与基线
 
-实施分支为 `codex/vue`，从本地 `master@c6eabe117fe05bfa8923c659c46b11bd5f5d20e7` 创建。分支当前只保存迁移规划，不代表 Vue 功能已实现，也没有刷新原有实机或离线测试证据。此提交保留原 Qt 实现作为版本回退基线；原始日志与未决硬件事项按既有治理保留。
+实施分支为 `codex/vue`，从本地 `master@c6eabe117fe05bfa8923c659c46b11bd5f5d20e7` 创建。2026-12-21 分支先保存迁移规划；2026-12-22 第一阶段（V1–V5）实现并通过集成复核，第二阶段能力仍未开始；本次证据为离线/TestClient/构建、真实 Edge 浏览器隔离 mock 闭环与全新无 Qt venv 闭环，没有刷新原有实机证据。原 Qt 实现由 Git 基线保留作为版本回退；原始日志与未决硬件事项按既有治理保留。
 
 ## 最终目标与迁移策略
 
@@ -53,7 +53,7 @@ HTTP 处理具体能力，如应用设备配置、提交测量定义、更新反
 
 | 阶段 | 交付内容 | 独立完成标准 |
 | --- | --- | --- |
-| 1 后端切换与核心闭环 | 独立 Python 服务；移除 Qt 运行依赖；Vue 完成设备配置/模拟采集、波形、Mean 编辑、配置保存回读 | 不安装 Qt 也能启动并从浏览器完成配置→采集→测量→编辑→保存→重启回读；故障/未知状态明确；无真实输出 |
+| 1 后端切换与核心闭环 | 独立 Python 服务；移除 Qt 运行依赖；Vue 完成设备配置/模拟采集、波形、Mean 编辑、配置保存回读（V1–V5 已实现并通过集成复核） | 不安装 Qt 也能启动并从浏览器完成配置→采集→测量→编辑→保存→重启回读；故障/未知状态明确；无真实输出 |
 | 2 现有功能迁移完成 | ART 配置与通讯测试、完整测量与波形窗口、Ratio、趋势、平台告警、全部已有反馈编辑和操作 | 对照能力清单完成用户流程；故障恢复、版本撤销、人工放行均有行为验证；替身测试走真实核心 |
 | 3 实机验收与发布收敛 | 获准 ART/反馈实机验收、性能对照、启动交付、依赖/测试/文档最终清理 | 关键能力及输出保护验收通过；部署不含 Qt；未决实机事项保留，不以离线结果代替实机证据 |
 
@@ -137,7 +137,7 @@ ConfigWorker、DeviceManager、MeasurementProcessor、PidController、反馈管�
 | V4 Vue 核心闭环 | V3 | 设备表单、波形、测量列表/Mean 时间窗、配置保存回读、请求结果与连接提示 | 从浏览器走完第一阶段六步；读数与独立输入算例一致；刷新后从后端恢复状态 |
 | V5 Qt 删除与无 Qt 环境验证 | V1–V4 | 删除 scope/ui、Qt 入口、依赖和专用脚本；替换/迁移有效测试；调整离线运行器与相关文档 | 不安装 Qt 的环境实际启动、采集、编辑、保存回读和退出；没有跳过安全断言来获得通过 |
 
-V1–V4 的开发过程中允许旧文件暂留以便核对，但不为其维护一条新的运行分支；V5 完成才算第一阶段结束。后续业务界面尚未补齐的缺口在状态页明确说明，不能把第一阶段部署到真实闭环现场。
+V1–V5 已在工作树落地并通过集成复核：V5 删除 `scope/ui/**`、Qt 入口/依赖/专用脚本与绑定实现的测试，迁移测试/依赖/文档并同步 `uv.lock`；真实 Edge 浏览器隔离 mock 闭环与全新无 Qt 临时 venv 闭环均通过，[ACTIVE_TODO](../status/ACTIVE_TODO.md) 已勾选第一阶段，证据见 [NOW](../current/NOW.md)。第二阶段尚未补齐的缺口仍保留在待办，不能把第一阶段部署到真实闭环现场。
 
 ### 应用运行时的完整语义
 
@@ -149,9 +149,9 @@ application 负责装配和协调，不是通用服务容器。对外只暴露�
 
 保留现有日志路径、硬件 journal、平台诊断日志和 RPyC 服务的事实语义；去 Qt 后不得顺手移除。第一阶段真实反馈恢复不可用时，应明确报告未恢复，配置中的反馈段仍完整保留。第一阶段不做模拟连接伪装成真实目标可用的探测。
 
-### 第一阶段 HTTP 契约草案
+### 第一阶段 HTTP 契约（已实现）
 
-以下路由是初版实施契约，不是现行已发布 API。只按当前流程增加，不开放通用 action/topic 透传。
+以下路由已在 `scope/web.py` 实现，是第一阶段现行具体业务 API；后续仍只按当前流程增加，不开放通用 action/topic 透传。
 
 | 路由 | 输入与输出 | 权威执行路径 |
 | --- | --- | --- |
@@ -242,4 +242,4 @@ Qt 控件交互测试随控件删除；其中承载的测量删除、配置恢�
 
 最终验收要求：安装与运行无 Qt；唯一服务入口和唯一后台装配；没有 Qt UI、UIBridge、Qt 专用脚本与运行依赖；原有效能力在 Vue/后端有明确去向；文档只描述新架构，历史实现由 Git 和归档追溯。现场切换前确认资源已安全释放；回退到旧版本也不得跳过未决占用确认。
 
-实施时同步更新 ARCHITECTURE、接口规范、反馈行为变化、回归职责、安装指南、AGENTS 中 Qt 专属描述和 NOW。当前只更新迁移提案与导航/计划记录，不把目标架构写成已实现现状。
+V1–V5 实施已同步更新 ARCHITECTURE、EVENTBUS/反馈规范中的现行描述、回归职责、环境/验收指南、AGENTS 与 NOW；历史 Qt 记录由 Git/归档保留。第二、三阶段继续按本文更新对应规范与验收证据，未完成项不写成现状。

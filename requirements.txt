@@ -1,5 +1,10 @@
-# 最小依赖 (Phase 0 直接需要)
+# 服务默认运行依赖（安装后无需 Qt 即可启动 Python 服务与已构建的 Vue 静态资源）
 numpy>=1.24
+# ScopeApplication 装配时导入反馈/RPyC 模块；--no-rpyc 只关闭监听，不延迟该导入。
+rpyc>=5.3
+starlette>=0.37
+uvicorn>=0.27
+websockets>=12
 
 # 按需安装: pip install ".[all]"
-# 或分组: pip install ".[ui]" ".[feedback]"
+# 或分组: pip install ".[feedback]" ".[hardware]" ".[analysis]" ".[storage]"

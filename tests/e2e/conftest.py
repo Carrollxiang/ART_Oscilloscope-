@@ -1,14 +1,11 @@
 """只替换厂商 Task。真实 ArtDevice、触发检测、设备线程和运行时均参与测试。"""
 
-import os
 import sys
 import threading
 from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 class DaqBench:
