@@ -19,6 +19,7 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 | 任务 | 阅读顺序 |
 | --- | --- |
 | 首次了解项目 | [根 README](../README.md) → [NOW](current/NOW.md) → [架构](project/ARCHITECTURE.md) |
+| 核对工程原则、变更边界和兼容性 | [AGENTS](../AGENTS.md) → [架构职责与校验](project/ARCHITECTURE.md) → [回归职责](guides/REGRESSION_TESTS.md) |
 | 修改实现 | [AGENTS](../AGENTS.md) → NOW → 对应规范 → 代码与测试 |
 | 配置环境、启动或测试 | [环境与运行指南](guides/ENVIRONMENT.md) |
 | 维护回归、合并重复测试、核对保留理由 | [回归测试职责](guides/REGRESSION_TESTS.md) → [当前验证结果](current/NOW.md) |

@@ -14,6 +14,10 @@ source_commit: 9f6e579467f81732e04765e9875fb8b0fc61c1e3
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md) 及 [EventBus 规范](../specs/EVENTBUS_SPEC.md) 为准。
 
+## 工程原则与迁移估算更新（仅文档）
+
+参考邻仓 orchestrator 的 AGENTS 工程原则，结合本项目补充根 AGENTS 的需求边界、Deep Module、兼容性分层、可达故障与校验五问、行为测试及离线安全要求。架构校验表和回归职责保留本项目事实与入口，不引入邻仓 SQLite/配方/站点账本假设。Vue 方案撤下缺乏实测的固定人日预算，改为首条无 Qt 编辑闭环后校准剩余工作；迁移范围与安全要求不降低。本次仅文档；文档治理、根 AGENTS 相对链接/命令静态检查及 git diff --check 通过。未执行运行时测试或实机操作，既有实现与测试基线不变。
+
 ## Vue 替换 Qt 规划（仅文档）
 
 已创建 `codex/vue` 分支（起点 `master@c6eabe117fe05bfa8923c659c46b11bd5f5d20e7`），细化实施包 V1–V5、接口草案、状态/配置与测试迁移边界。已按最终移除 Qt 的目标重写 [迁移提案](../project/VUE_MIGRATION_PLAN.md)：Python 核心独立服务化，Vue 承担交互，第一阶段即打通无 Qt 的采集/测量编辑与配置回读。该方向取代此前保留双界面的提案；当前运行实现仍为 Qt，尚未抽取新应用运行时、增加 Web 接口或创建 Vue 项目。本次文档治理校验与 git diff --check 通过，未执行运行时测试或硬件操作；实施项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)，本条不刷新既有测试基线。
