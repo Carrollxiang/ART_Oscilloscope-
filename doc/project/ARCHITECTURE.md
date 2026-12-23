@@ -4,8 +4,8 @@ status: active
 scope: runtime.architecture
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-22"
-applies_to: codex/vue first-stage working tree with ScopeApplication, Starlette Web and Vue; Qt removed
+last_verified: "2026-12-23"
+applies_to: codex/vue second-stage working tree with ScopeApplication, Starlette Web and Vue; feedback editing/restore and device test/retry added; Qt removed
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
@@ -14,7 +14,7 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 本文描述当前代码的组件与线程分工；必须保持的架构约束由 [AGENTS](../../AGENTS.md) 定义。代码基线与验证证据见 [NOW](../current/NOW.md)。
 
-本次核对覆盖 `codex/vue` 第一阶段：`ScopeApplication` 接管后台装配，`scope/web.py` 提供同源 HTTP/WebSocket，Vue 3 前端位于 `frontend/`；`scope/ui/`、Qt 依赖与 Qt 启动入口已删除。证据包含离线/TestClient/构建、真实 Edge 浏览器隔离 mock 闭环与全新无 Qt 临时 venv 闭环，不含实机验收；能力缺口见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)。
+本次核对覆盖 `codex/vue` 第二阶段：`ScopeApplication` 接管后台装配与启动/显式配置恢复编排，`scope/web.py` 提供同源 HTTP/WebSocket 及设备 test/retry、完整反馈编辑与配置恢复接口，Vue 3 前端位于 `frontend/` 并补齐完整测量/Ratio、窗口交互、趋势、平台告警与反馈编辑；`scope/ui/`、Qt 依赖与 Qt 启动入口已删除。证据范围与结果见 [NOW](../current/NOW.md)，不含实机验收；未关闭事项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)。
 
 ## 校验职责与合并原则
 
@@ -35,6 +35,8 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 | DeviceSettings.validated | Vue 设备草稿、旧配置文件和直接发布命令均可到达管理器；设备线程应用前统一检查参数、范围、通道一致性和模式约束 |
 | Web HTTP/WS 入口（scope/web.py） | 浏览器/本地客户端输入不可信：JSON 结构/类型/大小/未知字段/非有限数、会话 cookie 与 X-Scope-Token、Origin 同源、WS 显示参数范围、每连接发送超时；在传输边界拒绝或关闭，不把非法值交给 Control |
 | SettingsStore 配置文档（scope/config/settings.py） | 配置文件可由外部编辑或旧客户端写入：旧字段/未知字段、缺省 feedback 段、显式空列表、损坏 JSON、超限/写盘失败；读取校验并显式报错，保存用临时文件+替换并保留 `.bak`，不自动应用 |
+| 反馈请求边界（scope/web.py）与 Manager 权威校验 | Web 反馈编辑/恢复直接携带 PID、目标或整批配置：Web 只检查结构/类型/有限数；Manager 的 `_validated_pid`/`_validated_target`/`parse_worker_config` 在 add、update_pid、update_target、load_batch 统一裁决窗口、范围、目标与整批约束 |
+| 配置恢复编排（ScopeApplication） | 测量回执与反馈投递之间存在竞争：新恢复/手动反馈取消未投递旧批次、旧恢复完成不覆盖新状态、测量失败/超时/取消不投递旧批次、恢复不应用设备也不自动放行输出；恢复锁内检查并取消，只有 `applied` 且取得实际 `status.revision` 才提交 `load_batch`，真实目标保持暂停 |
 | 显示抽取（scope/web.py decimate_extrema） | 仅浏览器显示：保留分桶极值/窄尖峰、非有限为 None、长度硬上限；不进入测量、PID、反馈或原始帧，不能改变有效结果 |
 | RawFrame 构造的维度与采样率 | 驱动产出的实际数据可能不同于请求配置；保留数据入口检查 |
 | DeviceManager 帧结构、空帧、来源 | 驱动适配器返回的可变帧可能为空、错误来源或不符合帧约定；保留硬件适配边界检查 |
@@ -57,9 +59,9 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 ## 固定测量窗口与平台诊断
 
-第一阶段 Vue 只提供 Mean 的通道/起止时间编辑并提交完整规格；旧 Qt 的稳定 tag 选择、锁定/拖动窗口、定位缩放、Ratio 行编辑和反馈卡片随 `scope/ui/` 删除，其交互属第二阶段待办。任何编辑仍通过 `MeasurementControl` 提交，不直接修改处理器或硬件；定义变化仍触发既有反馈版本保护。Vue 只保存草稿与只读投影，不重新计算波形特征。
+Vue 测量编辑器支持 Vpp/Vmax/Vmin/Mean 与 Ratio 的草稿新增/编辑/删除/清空，并提交完整 `MeasurementSpec` 快照（含 `plateau_check`/`plateau_abs_v`/`plateau_rel`）；Ratio 从可用标量 tag 选择分子/分母，禁止自引用或相同源。稳定 tag 在测量行、波形图例与窗口间双向选择；窗口默认锁定，显式解锁后可拖动边界/整体或修改起止数字，松开/编辑结束只提交一次完整有效快照；选中不改变缩放，定位按钮/双击另行缩放。通道使用固定配色并在波形、图例、测量行/窗口一致；读数/窗口标注只在设备代次与测量 revision 匹配时显示。任何编辑仍通过 `MeasurementControl` 提交，不直接修改处理器或硬件；定义变化仍触发既有反馈版本保护。Vue 只保存草稿与只读投影，不重新计算波形特征；趋势只在浏览器内累积与显示，不回写测量/反馈。
 
-Mean 的同窗平稳性诊断集中在 MeasurementProcessor。超限值保持可用于反馈，并携带独立诊断字段（`FittedSnapshot.plateau_quality`）；测量线程负责节流文件记录，`ScopeApplication` 锁存最新 fitted，WebSocket `measurement` 消息按设备代次/测量版本转发诊断载荷。第一阶段没有平台告警弹窗/限流提示，Web 只展示读数和无效原因；旧 Qt 的 30 秒非模态提醒属第二阶段缺口。详情见 [反馈规范](../specs/FEEDBACK_SPEC.md#平台平均值诊断首版仅告警)。
+Mean 的同窗平稳性诊断集中在 MeasurementProcessor。超限值保持可用于反馈，并携带独立诊断字段（`FittedSnapshot.plateau_quality`）；测量线程负责节流文件记录，`ScopeApplication` 锁存最新 fitted，WebSocket `measurement` 消息按设备代次/测量版本转发诊断载荷。Vue 对当前设备代次与测量 revision 匹配快照中的 `exceeded` 项显示非模态平台告警（均值、Vpp、阈值、窗口），同 tag 30 秒内不重复提示，并提示“反馈继续运行，请核对窗口位置”；不暂停 worker、不清除有效测量，旧快照不提醒。详情见 [反馈规范](../specs/FEEDBACK_SPEC.md#平台平均值诊断首版仅告警)。
 
 ## 硬件错误与一次恢复
 
@@ -69,7 +71,7 @@ DeviceManager 对每次硬件故障建立 incident_id。首次错误经内存状
 
 [HardwareJournal](../../scope/hardware/hardware_diagnostics.py) 的记录入口只入有界内存队列，设备线程写入 logs/hardware.jsonl（UTF-8，每份约 2 MB，3 个备份）。每条记录包含 UTC 时间、阶段、故障编号、尝试次数、最近生效参数/配置、失败请求的参数/配置、设备代次、最近有效帧和异常堆栈。磁盘错误不会触发额外硬件重连；应用日志报告错误，内存保留最近 256 条，5 秒后重试写入。部分写入后的重试可能重复记录，可按故障编号和阶段复核。
 
-`ScopeApplication` 后台锁存 device/measurement/feedback 状态与最新 fitted，`scope/web.py` 从 `authoritative_state()` 生成只读投影；无新帧、无浏览器连接时状态仍更新。第一阶段 Web 不提供人工 retry/通讯测试路由，`ConfigControl` 的 `action=retry` 仍由核心与 ART 验收工具使用，第二阶段再经具体 Web 路由暴露；Vue 故障提示/去重同样属第二阶段。应用不再调度自动保存或进程重启。离线测试通过 `tests/conftest.py` 把默认硬件诊断路径重定向到每项测试的独立临时目录，或显式传入临时 `diagnostic_path`，防止替身 Task 故障记录混入现场日志。
+`ScopeApplication` 后台锁存 device/measurement/feedback 状态、最新 fitted 与恢复状态，`scope/web.py` 从 `authoritative_state()` 生成只读投影；无新帧、无浏览器连接时状态仍更新。Web 提供 `POST /api/device/test`（当前草稿通讯测试，action=test；通过不提交配置、不改变设备代次与 `config_revision`）与 `POST /api/device/retry`（body `{}`，action=retry；核心用最后已生效配置，不读取页面草稿；仅 `requires_attention`/可恢复上下文中接收，模拟模式返回 `mock`）。Vue 在 `requires_attention` 时显示非模态故障区域（incident_id、message、日志提示与人工重试按钮），同一 `incident_id` 不重复提示/刷屏，新故障再次提示；retry 不是暂停/继续，`request_stop` 仍为单向退出。应用不调度自动保存或进程重启。离线测试通过 `tests/conftest.py` 把默认硬件诊断路径重定向到每项测试的独立临时目录，或显式传入临时 `diagnostic_path`，防止替身 Task 故障记录混入现场日志。
 
 ## 数据和控制路径
 
@@ -89,9 +91,13 @@ Vue 测量编辑 / HTTP measurements → MeasurementControl → measurement.spec
   → MeasurementConfigWorker → MeasurementProcessor
 MeasurementProcessor → measurement.status → ScopeApplication 锁存 / Web state / FeedbackManager
 MeasurementControl → measurement.result → 事件观察者（HTTP 请求以原 completion 为准）
-RPyC setpoint（第二阶段 Web 反馈编辑亦同）→ FeedbackControl → feedback.worker.command → FeedbackCommandWorker
-                                                         → FeedbackManager / Worker
+RPyC setpoint / Web 反馈编辑与恢复 → FeedbackControl → feedback.worker.command → FeedbackCommandWorker
+                                                             → FeedbackManager / Worker
+Vue 设备 test/retry → scope/web.py → ConfigControl（action=test/retry）→ ConfigWorker → DeviceManager
 Vue config 保存/读取 ↔ HTTP /api/config → SettingsStore（仅数据，不触达硬件/反馈）
+Vue 配置恢复 / 启动恢复 → POST /api/config/restore / ScopeApplication.start_restore
+  → MeasurementControl（完整测量快照）→ applied 且实际 revision → FeedbackControl.load_batch(expected_measurement_revision)
+  （不应用 device、不打开设备、不等待新帧；恢复的真实目标保持暂停；不写配置文件，启动恢复只读配置）
 ```
 
 采集回调只组装和发布 RawFrame。测量计算属于 MeasurementProcessor，PID 数学属于 PidController，反馈生命周期与网络发送调度属于 FeedbackManager / FeedbackWorker。
@@ -100,10 +106,10 @@ Vue config 保存/读取 ↔ HTTP /api/config → SettingsStore（仅数据，�
 
 | 组件 | 实现位置 | 职责 |
 | --- | --- | --- |
-| ScopeApplication | [application.py](../../scope/application.py) | 唯一后台装配与生命周期：EventBus、设备/测量/反馈服务、RPyC、后台异步任务与状态锁存；启动不应用配置/采集，退出按依赖清理 |
+| ScopeApplication | [application.py](../../scope/application.py) | 唯一后台装配与生命周期：EventBus、设备/测量/反馈服务、RPyC、后台异步任务与状态锁存；启动恢复/显式恢复的唯一编排（测量→反馈、取消/超时/代次、`state.restore`）；`GET /api/feedback` 权威读取与手动反馈写入口；退出按依赖清理 |
 | 服务入口 | [scope/main.py](../../scope/main.py) | HTTP/CLI 参数、回环校验、缺前端构建资源时启动前失败；构造 `ScopeApplication`+Web 应用并交给 Uvicorn；根 [main.py](../../main.py) 只转发 |
-| Web 接口 | [scope/web.py](../../scope/web.py) | 同源 HTTP 业务路由、会话/Origin 校验、JSON 结构边界、异步等待原 completion（shield，不取消核心）、状态 DTO、每连接有界 WS 订阅与保极值显示抽取、静态资源 |
-| Vue 前端 | [frontend/](../../frontend/) | 第一阶段设备草稿/应用、波形、Mean 编辑、配置保存/回读与连接/结果未知提示；不推断健康或直接访问驱动/内部 topic |
+| Web 接口 | [scope/web.py](../../scope/web.py) | 同源 HTTP 业务路由（设备 apply/test/retry、测量、配置读写/恢复、反馈查询/编辑/批量）、会话/Origin 校验、JSON 结构边界、异步等待原 completion（shield，不取消核心）、状态 DTO（含 `restore`）、每连接有界 WS 订阅与保极值显示抽取、静态资源 |
+| Vue 前端 | [frontend/](../../frontend/) | 设备草稿/应用/测试/重试/故障提示、完整测量与窗口编辑、固定配色、波形、趋势、平台告警、反馈完整编辑/CRUD/确认恢复、配置保存/回读/恢复与连接/结果未知提示；不推断健康、许可或生效版本，不直接访问驱动/内部 topic |
 | DeviceManager | [device_manager.py](../../scope/hardware/device_manager.py)、[device_settings.py](../../scope/hardware/device_settings.py) | 校验配置、持有设备会话、提交或恢复配置、发布状态和帧、执行通讯测试 |
 | StreamWatchdog | [stream_watchdog.py](../../scope/hardware/stream_watchdog.py) | 按 ART 会话记录采集进度，锁存超时，由 DeviceManager 判断状态转换 |
 | AcquisitionDevice / DeviceConfig | [device.py](../../scope/hardware/device.py) | 硬件抽象、配置数据类、健康回调 |
@@ -119,7 +125,7 @@ Vue config 保存/读取 ↔ HTTP /api/config → SettingsStore（仅数据，�
 | FeedbackCommandWorker | [feedback_command_worker.py](../../scope/io/feedback_command_worker.py) | 消费反馈命令并调用 Manager API |
 | FeedbackControl | [feedback_control.py](../../scope/io/feedback_control.py) | 控制面/RPyC/第二阶段 Web 反馈操作共用的编号、入队和进程内执行回执 |
 | FeedbackRpycServer | [feedback_rpyc_server.py](../../scope/io/feedback_rpyc_server.py) | 本机默认只读，跨主机双向 TLS，授权写入通过命令入口 |
-| FeedbackManager / Worker | [manager](../../scope/io/feedback_manager.py)、[worker](../../scope/io/feedback_worker.py) | 共享订阅、无效原因锁存、每通道独立消费、输出许可与发送生命周期 |
+| FeedbackManager / Worker | [manager](../../scope/io/feedback_manager.py)、[worker](../../scope/io/feedback_worker.py) | 共享订阅、无效原因锁存、每通道独立消费、输出许可与发送生命周期；`describe_workers` 权威编辑数据、PID/目标统一校验、目标更新后暂停待人工恢复 |
 | SettingsStore / ConfigManager | [settings.py](../../scope/config/settings.py) | `SettingsStore` 负责用户/默认配置草稿读写、校验、来源与反馈段回退、原子保存与 `.bak`；`ConfigManager` 保留默认路径、JSON 与默认测量数据能力（不接收窗口对象） |
 
 ## 线程边界
@@ -127,16 +133,27 @@ Vue config 保存/读取 ↔ HTTP /api/config → SettingsStore（仅数据，�
 - Python 主线程运行 Uvicorn/Starlette HTTP 与 WebSocket 服务以及同进程事件循环；Web 请求只做传输、校验、DTO 和等待原 completion，不直接调用驱动/发送器或修改 worker。`scope.main` 导入不启动服务。
 - `scope-device` 是 ConfigWorker 的专用线程。打开、配置、启动、通讯测试、故障恢复和关闭由该线程串行执行，不占用 Web/反馈异步线程。设备内部的读数、rearm 和重连仍由驱动管理。
 - 采集线程调用 `DeviceManager._on_frame`。控制操作和回调使用不同的锁。状态锁只保护绑定、代次与发布顺序，复制波形、等待驱动和线程退出都在锁外进行。
-- MeasurementProcessor 使用独立线程。`ScopeApplication` 的 `async-worker` 线程运行采集进度检查、测量规格、反馈命令、反馈分发和 `runtime.metrics` 发布任务；发送器的阻塞 RPC 通过 executor 执行。`ScopeApplication.stop()` 先关闭命令入口/撤销设备，再停止反馈、测量与异步任务。
+- MeasurementProcessor 使用独立线程。`ScopeApplication` 的 `async-worker` 线程运行采集进度检查、测量规格、反馈命令、反馈分发、恢复编排和 `runtime.metrics` 发布任务；发送器的阻塞 RPC 通过 executor 执行，启动配置读取用 `asyncio.to_thread`。恢复只等待原 completion（shield）并读写内存状态，不阻塞设备/测量线程或 Web 事件循环。`ScopeApplication.stop()` 先取消未完成恢复、关闭命令入口/撤销设备，再停止反馈、测量与异步任务。
 - 默认 `127.0.0.1:18864` 的 `feedback-rpyc` 监听线程及逐连接线程。查询切换到 asyncio loop 生成快照，修改经 EventBus 和执行回执；网络线程等待不会阻塞 Web 主循环。启动、关闭和返回语义见 [RPyC 指南](../guides/FEEDBACK_RPYC.md)。
 - 每个 WebSocket 连接独立订阅 `device.status`、`measurement.status`、`feedback.status`、`frame.raw`、`frame.fitted` 到有界队列，并在读取权威状态前完成订阅；发布侧经每连接的线程安全合并唤醒只保留至多一个待执行 `call_soon_threadsafe` 回调，状态合并后发完整 state，原始帧按 `hz` 限速保留最新，fitted 仅在与当前设备代次/测量版本匹配时发送。连接断开只退订自身队列并取消接收任务，不停止 app/设备；发送超过 `WS_SEND_TIMEOUT_S` 则关闭该连接，重连取新状态，不回放历史。HTTP 请求超时/客户端取消只结束等待，不取消或提前完成核心 completion。
 
 ## 测量规格的提交与生效
 
-1. 第一阶段 Vue 编辑 Mean 时创建不可变 `MeasurementSpec`，删除/清空提交完整剩余快照；Ratio/完整窗口编辑与趋势属第二阶段。无效字段在请求边界被拒绝（400），业务/集合错误由 MeasurementConfigWorker 拒绝整组并保留原生效规格；不再保留未填完控件的 `skipped_tags` 自动裁剪界面。
+1. Vue 编辑 Vpp/Vmax/Vmin/Mean/Ratio 时创建不可变 `MeasurementSpec`，删除/清空提交完整剩余快照；Ratio 引用可用标量 tag、禁止自引用/相同源，不占用通道/时间窗字段。无效字段在请求边界被拒绝（400），业务/集合错误由 MeasurementConfigWorker 拒绝整组并保留原生效规格；不再保留未填完控件的 `skipped_tags` 自动裁剪界面。
 2. `MeasurementControl` 对两类命令统一编号。`MeasurementConfigWorker` 每轮取出两队列中的命令，按编号校验和应用，晚到的旧命令无法回滚状态。队列满时新快照可以替代旧请求。逐请求终态和广播的区别见 [测量命令契约](../specs/EVENTBUS_SPEC.md#测量命令与回执)。
 3. `MeasurementProcessor.set_specs` 在锁内安装规格并发布 `measurement.status`。计算只在取规格和发布结果时持锁。计算期间发生版本切换时，丢弃旧结果并累计 `obsolete_frames`。`state_snapshot()` 在同一把锁内返回 `MeasurementStatus` 与完整 `MeasurementSpec` 定义，Web state 只用这一次配对结果，不能在两次属性读取之间拼出旧 revision 与新定义的组合。
 4. `ScopeApplication` 锁存最新 fitted/feedback 与权威 status；`scope/web.py` 的 state 投影只输出设备代次与当前测量版本都匹配的 `latest_fitted`，WS `measurement` 与 `waveform` 也按当前 generation/revision 过滤。反馈各持独立状态订阅，即使中间状态被覆盖，也能用每个 tag 最后改变的版本识别删除、同名重建和比值源变化；无新帧时也能撤销旧输入许可。Web/Vue 与反馈都拒收旧规格版本结果，不从波形或缺帧推断状态。
+
+趋势缓存、平台告警与读数标签都在浏览器读取已过滤的权威投影：趋势按 tag 累积当前有效读数（独立于旧代次/旧 revision，换代清空、未变 tag 跨 revision 保留、移除/改定义清理），只显示不回写；平台告警只对当前匹配快照的 `exceeded` 项按 tag 30 秒去重；读数/标签不匹配时显示“等待本帧/本版本”，不用旧结果填充。Vue 不重算核心测量或推断许可。
+
+桌面双页共用 `store.ts` 的状态与显示流。`workspace.ts` 以生效的测量 tag 连接主图窗口、小屏、测量索引和 Worker 订阅，同一测量的多个订阅再按 `worker_id` 区分。Ratio 关联两个标量来源。选择、临时显示来源通道、查时间或定位视野只更改显示状态。进入测量工具后才可解锁草稿窗口，继续使用原有完整快照提交路径。
+
+- 工具页复用同一工作区与草稿。设备、测量、反馈设置、配置、多路趋势和运行详情切换时不重新初始化服务连接。测量编辑复用主波形。任务设置以 `state.feedback` 索引任务，按编号和 PID 版本关联 `GET /api/feedback` 参数，草稿始终绑定打开时的任务。配置页预览待恢复文档中的任务列表，独立于运行任务。
+- 多路趋势复用每个 tag 的短期显示点，按可见时段绘制，游标在同一帧对照各路有效值。该缓存与总览的实验时长聚合分别适用于逐帧对照和长周期回看。
+
+- `voltageProbe.ts` 在当前 Web 波形的 `time_ms` 上取最近显示点或区间极值。抽取后时间间隔可能不同，无有效点时留空。游标结果标注约值，不进入测量、PID 或输出。
+- `watchHistory.ts` 复用已按序号去重的有效测量显示点。每个订阅按浏览器接收时间保留最近 8 小时和边界分钟，最多 481 个分钟桶，每桶含 60 个秒槽。保存均值、最小值、最大值和当时观察到的目标。目标混合的槽不画统一目标线。时间以 `performance.now()` 累积，刻度按本机时刻对齐，切页继续记录，刷新清空，不存原始帧。
+- 反馈总览分别标注核心 Worker 的实收值和从测量显示点得到的近 60 秒均值偏离、总体标准差。换目标、断流或读数无效时，近窗统计从下一有效点重算。改绑订阅、测量定义版本或采集身份变化时清理相应历史。观察线仅提示电压项，无设备或反馈命令，不改变核心锁定判据或输出许可。
 
 ## 数据模型与计算
 
@@ -165,7 +182,7 @@ DeviceConfig 默认 16 通道、30,000 Sa/s、15,000 点，`acquisition_mode="co
 | 驱动上报 `stopped` | 排队一次设备线程重连；旧会话的帧和 healthy 均不能解除故障。重连再次失败则 error/ requires_attention 锁存 |
 | `reconfiguring` | 撤销旧绑定和输出许可，释放旧设备，再进入 `starting`。未释放成功进入 `error` |
 | `error` | 允许新的显式配置请求。若有尚未释放的句柄，先重试关闭，未成功时禁止再建 Task |
-| 恢复失败 | error + requires_attention 锁存并清除有效显示；Web/`authoritative_state` 展示故障消息/编号，第一阶段无 UI 弹窗或 retry 路由（第二阶段）；核心仍允许显式 retry 或重新应用配置。保留 fatal 兼容状态，但不自动保存或重启 |
+| 恢复失败 | error + requires_attention 锁存并清除有效显示；Web/`authoritative_state` 展示故障消息/编号，Vue 显示非模态故障区域并按 `incident_id` 去重；人工 retry 经 `POST /api/device/retry`（或显式重新应用配置）由核心处理。保留 fatal 兼容状态，但不自动保存或重启 |
 | `stopping` | 请求退出即撤销许可，禁用后续启动。关闭成功进入 `stopped`，若关闭失败则保留 `error`，仅允许重试关闭 |
 
 每次状态转换递增 `generation`，不会因重复健康通知重新授权。启动尚未返回时，同步到达的帧只暂存最新一份。成功提交才给它标记新代次并发布，失败则丢弃。普通帧在复制前记录时间，复制后复核会话及代次，旧回调不能替新设备组帧或恢复许可。读取失败时，连续模式丢弃未完成的触发帧。读故障结束原会话，新恢复会话的首帧通过有效性和时效检查后才恢复健康。有限模式正常等待 DONE 时不提前取数。自动重连先确认旧采集线程已退出，再启动新任务。
@@ -188,24 +205,24 @@ DeviceConfig 默认 16 通道、30,000 Sa/s、15,000 点，`acquisition_mode="co
 
 ### 配置应用和通讯测试
 
-1. 第一阶段 Vue 设备表单是草稿；`GET /api/config` 读取的用户/默认文件只回填草稿，不应用硬件。JSON 显式序列化设备数据类；显式 `POST /api/device/apply` 经 `ConfigControl` 提交完整 7 个 `art_params` + 10 个 `DeviceConfig` 字段。
+1. Vue 设备表单是草稿；`GET /api/config` 读取的用户/默认文件只回填草稿，不应用硬件。JSON 显式序列化设备数据类；显式 `POST /api/device/apply` 经 `ConfigControl` 提交完整 7 个 `art_params` + 10 个 `DeviceConfig` 字段。
 2. `ConfigWorker` 消费 `config.change`，按编号去重。`DeviceManager` 在停机前检查参数、通道与量程。预检拒绝保留当前会话。
 3. 合法应用先进入 `reconfiguring`（首次从 `stopped` 直接进入 `starting`）。旧设备停止、关闭后用新实例尝试所请求的配置：显式 mock 启动 `SimulatorDevice` 并进入 `simulating`；非 mock 启动所请求的 ART 配置并进入 `healthy`。成功后更新受管理器保护的配置副本，`config_revision` 增加一次。
 4. 非 mock 新设备失败时先释放候选实例。原来运行 ART 时用上次已接受的参数和 DeviceConfig 新建实例恢复。这就是本次故障唯一一次自动重连；无法启动、读取再次失败、首帧无效或进度再次超时则保留需要人工处理的错误状态。恢复保留原版本号，不计入成功应用。任何路径都不触发模拟回退；显式 mock 的失败只进入人工处理，绝不构造 ART。
-5. 通讯测试与应用串行，由核心 `ConfigControl`/`ConfigWorker` 保留。同一 ART 设备运行时，临时订阅 `frame.raw` 等待同代次新帧，不对活动 Task 额外读取。故障停止且没有活动会话时用独立测试实例，测试数据和终止故障不会发布到运行会话。显式 `--mock` 拒绝 `test`/`retry` 硬件请求，但允许 `apply` 启动模拟器；第一阶段 Web 不暴露 test/retry 路由。
-6. `ScopeApplication.stop()` 先关闭设备/测量/反馈命令入口并撤销许可，使排队请求收到退出/不可用回执；随后停止测量、反馈与异步任务并等待设备线程完成释放。正在调用的原生驱动返回后由设备线程清理；有界等待线程退出，不能强行中断卡死的原生调用。`stop()` 幂等。
+5. 通讯测试与应用串行，由核心 `ConfigControl`/`ConfigWorker` 保留。Web 的 `POST /api/device/test` 用当前草稿提交 action=test，同一 ART 设备运行时临时订阅 `frame.raw` 等待同代次新帧，不对活动 Task 额外读取；故障停止且没有活动会话时用独立测试实例，测试数据和终止故障不会发布到运行会话。`test_passed` 不提交新配置、不改变设备代次和 `config_revision`。`POST /api/device/retry` 以空 body 提交 action=retry，核心仅在 `requires_attention` 等可恢复上下文接收并使用最后已生效配置，绝不读取页面草稿。显式 `--mock` 拒绝 `test`/`retry` 硬件请求（返回 `mock`/`invalid` 等业务结果），但允许 `apply` 启动模拟器。
+6. `ScopeApplication.stop()` 先取消未完成/未投递的恢复并关闭设备/测量/反馈命令入口、撤销许可，使排队请求收到退出/不可用回执；随后停止测量、反馈与异步任务并等待设备线程完成释放。正在调用的原生驱动返回后由设备线程清理；有界等待线程退出，不能强行中断卡死的原生调用。`stop()` 幂等。
 
 配置应用会中断采集，没有帧边界原子切换保证。成功回执确认驱动已接受启动，首帧、硬件读回和物理闭环需分别验证。结果字段和队列语义见 [EventBus 规范](../specs/EVENTBUS_SPEC.md)。
 
 ## 启动与文件恢复顺序
 
-第一阶段启动顺序：`ScopeApplication` 构造服务与锁存订阅 → `start()` 启动测量线程、异步消费者/监控/指标与 RPyC → 启动 ConfigWorker（不自动启动设备）→ Web 接受请求。服务就绪不等于已应用配置、已收到首帧或已获准真实输出。`scope.main` 在启动任何后台资源前检查前端构建资源。
+启动顺序：`ScopeApplication` 构造服务与锁存订阅 → `start()` 启动测量线程、异步消费者/监控/指标与 RPyC → 启动 ConfigWorker（不自动启动设备）→ 若 `restore_config_on_start`（`scope.main` 默认 `True`；`ScopeApplication` 默认 `False`）启动恢复任务 → Web 接受请求。服务就绪不等于已应用配置、已收到首帧或已获准真实输出。`scope.main` 在启动任何后台资源前检查前端构建资源并构造与 Web 共用的 `SettingsStore`。
 
-配置读取只产生草稿；保存只写用户文件。应用设备、提交测量与（第二阶段）恢复反馈是独立的显式操作，各自有 completion/状态回执，无法跨三者原子回滚。旧 Qt `MainWindow` 的“等待测量回执后恢复反馈批次、旧加载/新编辑取消未投递恢复”编排随 `scope/ui/` 删除，**第一阶段不自动恢复 `feedback_workers`**；`FeedbackControl` 仍保留 `load_batch`、`expected_measurement_revision` 与整批校验语义，第二阶段在 application/Web 层重建恢复编排与取消契约。第一阶段保存/重启后回读的 `feedback_workers` 只是草稿，不连接真实目标、不创建 sender。
+配置读取只产生草稿；保存只写用户文件。应用设备、提交测量与恢复反馈是独立的显式操作，各自有 completion/状态回执，无法跨三者原子回滚。启动恢复与 `POST /api/config/restore` 只恢复 `measurements` 与（请求时）`feedback_workers`：先提交完整测量快照，只有 `applied` 且取得实际 `status.revision` 后才以该 revision 提交 `load_batch`；测量失败、超时或取消不投递旧批次，反馈失败保留原任务；新恢复或手动反馈操作取消尚未投递的旧恢复；不应用 `device`、不打开设备、不等待新帧；恢复的真实目标保持 `require_resume` 暂停、不创建 sender，需本地操作员人工放行；两者都不写配置文件（启动恢复读取 `SettingsStore`，显式恢复不读盘）。`ScopeApplication(..., settings=None, restore_config_on_start=False, restore_timeout_s=10.0)` 默认关闭启动恢复且不读取真实 `~/.digital_scope`；`scope.main` 以 `restore_config_on_start=True` 构造并与 Web 共用同一 `SettingsStore`；`FeedbackControl` 的 `load_batch`、`expected_measurement_revision` 与整批校验语义保持不变。每阶段恢复等待上限 `restore_timeout_s`（默认 10 s）与 Web `action_timeout_s`（默认 10 s）是两层；等待超时或 expired 只取消尚未投递的恢复，不补投反馈，已投递批次不撤回。恢复进行阶段经 `GET /api/state` 的 `restore` 暴露，前端在 `applying_*` 期间有限轮询至终态；WS 不新增 topic、不单独推送恢复阶段变化，仅在初始 `state` 与既有状态事件触发重读时携带最新 `restore`。
 
 ## ART 验收路径
 
-[验收工具](../../scripts/art_acceptance.py)与第一阶段服务复用 `create_runtime_bus()`、`ConfigWorker`、`DeviceManager`、`MeasurementConfigWorker` 和 `MeasurementProcessor`。配置预检和报告复核均不启动采集。明确选择实机运行时，管理器从首个会话开始使用经过校验的 `initial_settings`，与 `ScopeApplication` 一样禁止模拟回退，保留一次原 ART 配置恢复路径。验收工具仍把 restored 或任何故障状态判为失败，不以恢复成功替代正常采集证据。
+[验收工具](../../scripts/art_acceptance.py)与现行服务复用 `create_runtime_bus()`、`ConfigWorker`、`DeviceManager`、`MeasurementConfigWorker` 和 `MeasurementProcessor`。配置预检和报告复核均不启动采集。明确选择实机运行时，管理器从首个会话开始使用经过校验的 `initial_settings`，与 `ScopeApplication` 一样禁止模拟回退，保留一次原 ART 配置恢复路径。验收工具仍把 restored 或任何故障状态判为失败，不以恢复成功替代正常采集证据。
 
 验收进程不构造 `ScopeApplication`、Web 服务、反馈管理器或 RPyC 服务。设备线程执行启动、测试、应用与退出，测量线程计算所有启用通道的均值和峰峰值。主线程运行 asyncio 采集进度检查、测量命令及验收步骤。原始帧订阅只索引帧头，按设备代次、帧号和采集时间配对测量结果。主线程写入 JSONL 并在结束时记录资源回收情况。离线测试仅替换厂商 Task 和外部输出，验证边界见 [ART 采集验收](../guides/ART_ACCEPTANCE.md)。
 
@@ -215,9 +232,10 @@ DeviceConfig 默认 16 通道、30,000 Sa/s、15,000 点，`acquisition_mode="co
 2. Manager 在 asyncio 线程优先处理锁存原因，再分发普通值。每个 worker 按需启动至多一个消费协程，发送慢时只保留一个待处理新值。暂停时仍刷新有效读数。
 3. 同一设备的任务在异步锁内取最新值、执行 PID 和发送。其他设备继续处理数据。建连、探活、远端代理访问和连接关闭都在 executor 中执行。移除、换目标、重载会先撤销许可，后台回收旧任务，停止 Manager 时等待回收。
 4. 实际写入前核对设备代次、原帧采集时间、测量项版本、任务版本和输入保护。网络调用一旦发出无法撤回。
+5. Web 反馈编辑经 `GET /api/feedback` 读取完整编辑数据（`pid_config`/`target`/`pid_revision`/`status`），写操作全部经 `FeedbackControl`；`update_pid`/`update_target` 携带 `expected_pid_revision`，旧版本或非法值拒绝且不修改 worker；同一 Manager 生命周期内首次创建版本为 0，同 ID 替换沿用旧任务版本 +1，仅移除或批次排除时保留该 id 上次版本、同名重建从上次版本 +1 继续而不回退（仅内存态、不跨重启，失败批次不消耗保留版本），旧任务的 `expected_pid_revision` 不能修改新任务；Web 同时改 PID 与目标时，PID 成功后仅用本次 PID 更新精确 +1 的版本提交 target，刷新版本不符则不自动重试目标并提示重开；`target=null` 显式移除目标；目标更新后 worker 暂停等待人工恢复；`resume` 只是人工放行请求，回执成功不表示运行/已许可，能否运行仍由核心健康、时效、版本与输出许可决定。配置恢复的真实目标保持暂停，不自动创建发送器或探测目标。
 
 ## 差异与历史
 
-当前证据见 [NOW](../current/NOW.md)，后续验收见 [待办](../status/ACTIVE_TODO.md)。`scope/processing/`、FeedbackSlot、DataSubscription、PidFeedbackSlot 和 dispatch_raw 已退出当前架构。Qt UI、`UIBridge`、`MainWindow`、`ScopeApp` 与 Qt 依赖已随 V5 删除，由 Git 历史与旧归档追溯。第一阶段仍未补齐的能力（ART 通讯测试/retry、完整测量/Ratio/窗口/趋势/平台提醒、反馈编辑与自动恢复）列在 [待办](../status/ACTIVE_TODO.md)，不要按本页的保留核心契约推断已存在对应 Web 操作。
+当前证据见 [NOW](../current/NOW.md)，后续验收见 [待办](../status/ACTIVE_TODO.md)。`scope/processing/`、FeedbackSlot、DataSubscription、PidFeedbackSlot 和 dispatch_raw 已退出当前架构。Qt UI、`UIBridge`、`MainWindow`、`ScopeApp` 与 Qt 依赖已随 V5 删除，由 Git 历史与旧归档追溯。第二阶段已实现设备 test/retry 与故障提示、完整测量/Ratio/窗口/趋势/平台提醒、反馈编辑与启动/显式恢复；现场实机验收、性能对照、发布交付及待办中未关闭项仍未完成，不以离线/浏览器 mock 结果替代实机证据。
 
 topic 参数和队列语义只在 [EventBus 规范](../specs/EVENTBUS_SPEC.md) 维护；反馈行为只在 [反馈规范](../specs/FEEDBACK_SPEC.md) 维护。

@@ -4,7 +4,7 @@ status: active
 scope: project.roadmap
 authority: supporting
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-22"
+last_verified: "2026-12-23"
 applies_to: ART Oscilloscope development direction
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
@@ -32,13 +32,14 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 | 2026-12-21 工作树 | 固定测量窗口双向定位与平台同窗 Vpp 告警；硬件故障记录、统一一次自动重连、人工接管，移除模拟回退和自动重启 |
 | 2026-12-19 工作树 | Qt 与 ART Task 替身端到端回归、基于测量回执的配置恢复、[实机采集与证据复核流程](../guides/ART_ACCEPTANCE.md) |
 | 2026-12-22 工作树 | 第一阶段 Vue 服务化：`ScopeApplication` 独立运行时、`SettingsStore`、Starlette HTTP/WS、Vue 3 前端；删除 Qt UI/依赖/专用测试，迁出无 Qt 行为测试与 Web 端到端；证据见 NOW（离线/构建/真实 Edge 浏览器隔离 mock/干净无 Qt venv，不含实机验收） |
+| 2026-12-23 工作树 | 第二阶段功能补齐：设备 test/retry 与故障提示、完整标量/Ratio 与窗口交互、趋势与平台告警、反馈完整编辑/CRUD/人工确认恢复、启动/显式配置恢复（仅测量+反馈，不应用设备、不自动放行输出）；证据见 NOW（离线/构建/项目环境与无 Qt 临时 venv 的真实 Edge 浏览器 mock；不含实机验收） |
 
 ## Vue 替换 Qt 方向
 
-将 Qt 替换为 Vue，Python 核心改为唯一独立服务。第一阶段直接服务化、移除 Qt 运行依赖并交付采集测量编辑与配置回读闭环，后续补齐现有能力并完成实机验收。Qt 由 Git 历史保留，不维护双界面或内部兼容层。2026-12-22 第一阶段 V1–V5 已实现并通过集成复核（真实 Edge 浏览器隔离 mock 闭环、全新无 Qt venv 闭环与后端定向测试；第二阶段待办见 ACTIVE_TODO），具体范围与阶段标准见 [迁移方案](../project/VUE_MIGRATION_PLAN.md)。第一阶段 mock/离线/浏览器证据不替代实机验收。
+将 Qt 替换为 Vue，Python 核心改为唯一独立服务。第一阶段直接服务化、移除 Qt 运行依赖并交付采集测量编辑与配置回读闭环；第二阶段补齐现有功能（设备 test/retry、完整测量/Ratio/窗口/趋势/平台告警、反馈编辑与配置恢复）；第三阶段完成实机验收、性能对照与发布收敛。Qt 由 Git 历史保留，不维护双界面或内部兼容层。2026-12-22 第一阶段 V1–V5 已实现并通过集成复核，2026-12-23 第二阶段实现落地并通过 lead 集成复核（未做现场实机验收），具体范围与阶段标准见 [迁移方案](../project/VUE_MIGRATION_PLAN.md)。离线/浏览器 mock 证据不替代实机验收。
 
 ## 后续推进顺序
 
-开发分支已按迁移方案完成唯一 Python 服务与 Vue 核心闭环（V1–V5 已实现并集成复核），接下来补齐既有功能（第二阶段：ART 通讯测试/retry、完整测量/趋势/平台提醒、反馈编辑与恢复）。现场切换前仍须在获准隔离测试台采集 ART 实机证据，核对触发等待、配置回滚、断流恢复、真实目标服务和长跑表现。新的测量特征、存储和批量反馈扩展按实际需求另行安排，不借迁移新增。
+开发分支已按迁移方案完成唯一 Python 服务与 Vue 核心闭环（V1–V5 已实现并集成复核），并完成第二阶段既有功能实现及 lead 离线集成复核（设备 test/retry 与故障提示、完整测量/Ratio/窗口/趋势/平台提醒、反馈编辑与启动/显式恢复）。现场切换前仍须在获准隔离测试台采集 ART 实机证据，核对触发等待、配置回滚、断流恢复、真实目标服务与人工放行、平台告警噪声与长跑表现。新的测量特征、存储和批量反馈扩展按实际需求另行安排，不借迁移新增。
 
 完整旧阶段计划、原始版本表和历史文件树见 [旧 ROADMAP](../archive/baseline/2026-10-05_ROADMAP.md)。历史中的 FeedbackSlot、dispatch_raw 与旧测试数只解释当时状态。

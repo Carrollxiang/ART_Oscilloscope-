@@ -4,8 +4,8 @@ status: active
 scope: verification.regression-responsibilities
 authority: supporting
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-22"
-applies_to: codex/vue first-stage Qt removal, web/runtime migration tests, offline evidence only
+last_verified: "2026-12-23"
+applies_to: codex/vue second-stage Qt removal, web/runtime/feedback/restore tests, offline evidence only
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
@@ -31,17 +31,17 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 ## Qt 删除与有效行为去向
 
-V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和绑定实现的控件测试。删除前逐项核对有效行为；下表是删除与承接对照，第二阶段尚未承接的部分只记录在 [ACTIVE_TODO](../status/ACTIVE_TODO.md)，不用 skip 或降低要求制造完整通过印象。
+V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和绑定实现的控件测试。删除前逐项核对有效行为；下表是删除与承接对照。第二阶段已承接现有界面行为（含旧反馈表单输入范围与 Ratio 非 DAC 链路提示，见 `phase2` 组与浏览器 smoke）；仍未关闭的实机/验收差异只登记在 [ACTIVE_TODO](../status/ACTIVE_TODO.md)，不用 skip 或降低要求制造完整通过印象。
 
 | 删除的 Qt 测试/实现 | 原有效行为 | 当前承接位置或缺口 |
 | --- | --- | --- |
 | `test_channel_panel.py`、`ChannelPanel` | 通道开关/量程草稿恢复、跳过非法通道索引 | 界面控件删除；后端 `DeviceSettings.validated` 通道/量程校验与旧 `channels` 字段读写由 `test_device_manager`、`test_config_manager` 保留；Vue 通道编辑在 `frontend/`，由构建与浏览器流程核对（非本文件离线测试） |
-| `test_measurement_panel.py`、`MeasurementPanel` | Ratio 定义/配置往返、候选与显示 | 核心 Ratio 计算/无效暂停保留在 `test_ratio_measurement`；Mean 编辑经真实 Web/Control 由 `test_web`、`e2e/test_web_flow` 覆盖；Ratio/趋势/拖拽窗口编辑器属第二阶段 |
-| `test_feedback_panel.py`、`FeedbackPanel` | `wN` 自动跳过占用编号、远程版本冲突提示、暂停原因显示 | 反馈核心、回执、目标/暂停/恢复/保护保留在 `test_feedback_*`；反馈编辑界面、ID 分配与人工放行交互属第二阶段缺口 |
-| `test_device_config_ui.py`、`MainWindow` 装配 | 无帧状态/回执更新、草稿与生效分离、配置应用、旧帧/旧版本清理、保存 | 无帧状态与回执在 `test_web::test_state_and_receipts_update_without_frames`；apply/completion/版本配对在 `test_web`；旧帧/旧版本过滤与 WS 在 `test_web`；保存/回读/旧字段在 `test_config_manager`、`test_web`；启动/停止在 `test_application`；反馈恢复/重试提示等 UI 编排属第二阶段 |
-| `e2e/test_scope_flow.py` | 真实应用闭环、反馈恢复/取消顺序、Qt 模态流程、设备换代 | 第一阶段无 Qt 闭环由 `e2e/test_web_flow.py` 承接（模拟配置→波形/测量→Mean 编辑→保存→重启回读→显式应用）；反馈自动恢复顺序与 RT 交互仍列第二阶段 |
-| `UIBridge` 平台超限提醒测试 | 已消费超限帧不被后到正常帧覆盖、非模态提醒 | 后端诊断值进入 `frame.fitted.plateau_quality`、日志落盘与超限仍反馈由 `test_plateau_measurement` 保留；WebSocket 测量消息携带 `plateau_quality`；浏览器提醒/限流属第二阶段 |
-| `test_feedback_safety.py` 中 `ScopeApp`/Qt 片段 | 真实核心上的输出撤销/无模拟输出、真实 sender 写前保护 | 改用 `ScopeApplication` + 真实 EventBus/Manager/Worker fixture；mock 首次 apply 只启动模拟器，`test/retry` 仍拒绝；第一阶段不自动恢复反馈、不创建 sender/探测目标；`test_web`/`e2e/test_web_flow` 验证显式 mock 输出许可始终为假 |
+| `test_measurement_panel.py`、`MeasurementPanel` | Ratio 定义/配置往返、候选与显示 | 核心 Ratio 计算/无效暂停保留在 `test_ratio_measurement`；Mean 编辑经真实 Web/Control 由 `test_web`、`e2e/test_web_flow` 覆盖；第二阶段 Vue 提供完整标量/Ratio/窗口/趋势（浏览器 smoke 与构建核对），后端版本/无效保护仍由 `test_measurement_control`、`test_ratio_measurement` 覆盖 |
+| `test_feedback_panel.py`、`FeedbackPanel` | `wN` 自动跳过占用编号、远程版本冲突提示、暂停原因显示 | 反馈核心、回执、目标/暂停/恢复/保护保留在 `test_feedback_*`；第二阶段 Web 反馈路由、版本约束、超时/取消与恢复安全由 `test_phase2_web`、`test_phase2_restore` 覆盖；Vue `wN` 分配、编辑/确认/人工放行交互由浏览器 smoke 覆盖 |
+| `test_device_config_ui.py`、`MainWindow` 装配 | 无帧状态/回执更新、草稿与生效分离、配置应用、旧帧/旧版本清理、保存 | 无帧状态与回执在 `test_web::test_state_and_receipts_update_without_frames`；apply/completion/版本配对在 `test_web`；旧帧/旧版本过滤与 WS 在 `test_web`；保存/回读/旧字段在 `test_config_manager`、`test_web`；启动/停止在 `test_application`；第二阶段设备 test/retry 与反馈/恢复 UI 编排由 `test_phase2_web`、`test_phase2_restore` 与浏览器 smoke 覆盖 |
+| `e2e/test_scope_flow.py` | 真实应用闭环、反馈恢复/取消顺序、Qt 模态流程、设备换代 | 第一阶段无 Qt 闭环由 `e2e/test_web_flow.py` 承接（模拟配置→波形/测量→Mean 编辑→保存→重启回读→显式应用）；第二阶段启动/显式恢复顺序与取消由 `test_phase2_restore` 承接；真实目标物理闭环与 RT 交互仍待第三阶段现场验收 |
+| `UIBridge` 平台超限提醒测试 | 已消费超限帧不被后到正常帧覆盖、非模态提醒 | 后端诊断值进入 `frame.fitted.plateau_quality`、日志落盘与超限仍反馈由 `test_plateau_measurement` 保留；WebSocket 测量消息携带 `plateau_quality`；第二阶段 Vue 非模态提醒与 30 秒同 tag 去重（反馈继续、不清测量值）由浏览器 smoke 验证 |
+| `test_feedback_safety.py` 中 `ScopeApp`/Qt 片段 | 真实核心上的输出撤销/无模拟输出、真实 sender 写前保护 | 改用 `ScopeApplication` + 真实 EventBus/Manager/Worker fixture；mock 首次 apply 只启动模拟器，`test/retry` 仍拒绝；默认应用不自动恢复反馈、不创建 sender/探测目标；`test_web`/`e2e/test_web_flow` 验证显式 mock 输出许可始终为假；恢复真实目标保持暂停由 `test_phase2_restore` 验证 |
 | `test_feedback_rpyc_server.py` 中 `ScopeApp`/Qt 片段 | RPyC 默认开启、隔离配置、远程设定值同步、保存参数 | 改用 `ScopeApplication` 真实生命周期；无帧时后台 `feedback_status` 锁存与远程设定值由 `test_application_lifecycle_keeps_rpyc_setpoint_and_backend_status_without_frames` 覆盖；配置保存改由 `test_config_manager`/`test_web` 验证；不再用已删除的 `ConfigManager.save_to_file(main_window)` |
 | `tests/e2e/conftest.py`、`scope/main.py`、根 `main.py` | 离屏 Qt、DLL 目录注入、QApplication 事件循环 | 运行器不再设置 `QT_QPA_PLATFORM`；`main.py` 仅转发 `scope.main`；`scope.main.main(argv)` 只接受回环监听并启动同一 `ScopeApplication`+Web 应用，无 Qt 导入由 `test_application::test_application_imports_without_qt` 验证 |
 
@@ -62,6 +62,7 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 | config | 配置数据层：默认/用户文件、旧字段、反馈段回退、显式 []、未知字段、原子保存（test_config_manager） | 保存/回读/损坏场景补 web；草稿不自动应用补 e2e-web |
 | application | 无 Qt `ScopeApplication`：启动不自动应用、显式 mock apply 真实帧/测量、空列表清空、首次非 mock 只走 ART、CLI 回环约束、退出幂等与线程（test_application） | 运行时生命周期变化优先此文件；接口契约补 web/e2e-web |
 | web | Web 契约与显示抽取：只读初始、鉴权/Origin、输入边界、Control 回执、超时/取消、配置 HTTP、WS 初始/状态/波形/测量/过滤、慢连接（test_web、test_display_decimation） | HTTP/WS 或配置语义变化运行对应节点；独立显示抽取算例调 test_display_decimation |
+| phase2 | 第二阶段后端契约与恢复安全：设备 test/retry、反馈 GET/add/update_pid/update_target/pause/resume/remove/batch、回执/超时/取消/503/鉴权、启动/显式恢复顺序、取消竞争、真实目标暂停（test_phase2_web、test_phase2_restore） | 设备/反馈路由、版本约束、恢复编排与取消变化优先此组；`tests/phase2_support.py` 是共享夹具，不单独收集 |
 | tooling | 离线拦截、分类完整性、范围选择与线程审计（test_offline_tests） | 运行器/分类/线程清单改动定向执行此组，`--list` 可只读检查 |
 | e2e-web | 真实 `ScopeApplication`+真实 HTTP/WS：模拟配置→波形/测量→Mean 编辑→保存→重启回读→显式应用（e2e/test_web_flow） | 按流程节点或整个文件；真实 Edge UI 闭环另由 `frontend/scripts/smoke.mjs` 验证，不等同于实机验收 |
 | e2e-art | ART 验收 CLI、替身驱动与报告复核（e2e/test_art_acceptance） | 按预检、采集、报告或清理节点选择；不能替代实机验收 |
@@ -73,6 +74,7 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group measurement
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group application
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group web
+& .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group phase2
 # 定向文件或节点（保留离线审计、临时目录与线程检查）
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests tests/test_dac_sender.py
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests tests/test_pid_controller.py::test_pid_step_basic
@@ -111,11 +113,14 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 - 超时/取消测试必须真实进入等待窗口，并断言核心 `Future` 未被取消、命令随后仍完成；WS 过期过滤需注入不匹配代次/版本的载荷，不能只测正常流。
 - 限幅要断言正确的饱和值和符号，避免恒定零也通过。序列化既核对持久化格式，也验证恢复，避免往返双方一起写错仍通过。
 - 明确属于公开默认行为与兼容性的默认值测试可保留；私有配置赋值检查应优先合并到实际行为场景。
-- 浏览器/Vue 交互测试不等同于 Python 离线测试；前端构建、类型检查由 `frontend/package.json` 脚本验证，真实浏览器隔离 mock 闭环由 `frontend/README.md` 的 `npm run smoke` 验证，不能由 TestClient 结果冒充。
+- 浏览器/Vue 交互测试不等同于 Python 离线测试；前端构建、类型检查由 `frontend/package.json` 脚本验证，真实浏览器隔离 mock 闭环由 `frontend/README.md` 的 `npm run smoke` 验证（第二阶段覆盖设备 test/retry/故障、完整测量/趋势/平台告警、反馈 CRUD/目标暂停/人工确认 resume 与配置恢复），不能由 TestClient 结果冒充。
+- `npm run test:observations` 用合成时间和已知数值检查真实的前端聚合与电压探针模块，覆盖断档、目标变化、短窗样本不足、跨 8 小时裁剪、不等距采样与空读数。
+- 构建后 `npm run test:desktop` 在系统 Edge/Chrome 内拦截页面请求，注入 30 路、8 小时合成数据，检查四种桌面尺寸下双页与工具页的布局、测量和任务的双向定位、多订阅、Ratio 来源、换版清理、跨页草稿、未知状态下的放行确认撤销与趋势叠加。写操作和服务回执由隔离模拟服务的浏览器冒烟验证。它验证的是页面布局与显示逻辑，不启动 Python 或推断实机性能。
+- `npm run smoke` 用项目 Python 的离线守卫和隔离的 `--mock --no-rpyc` 服务验证浏览器到核心的读写。PID 与目标合并编辑覆盖刷新时检测到并发写、目标实际被拒绝及核心已处理但浏览器收到超时，分别核对请求次数、两处回执、旧表单锁定与显式重读。
 
 ## 当前模块的独有职责
 
-当前共 27 个测试模块（24 个主模块 + 3 个 e2e），分布在 14 个主分类；下表列出全部模块的保留理由。`tests/e2e/conftest.py` 只提供 ART 验收的 Task 替身夹具，不归入测试模块数。历史清理记录见文末附录。
+当前共 29 个测试模块（27 个主模块 + 2 个 e2e），分布在 15 个主分类；下表列出全部模块的保留理由。`tests/conftest.py`、`tests/e2e/conftest.py`（ART 验收 Task 替身夹具）与 `tests/phase2_support.py`（第二阶段共享夹具）均不归入测试模块数。历史清理记录见文末附录。
 
 | 模块 | 应发现的独有故障；保留/调整理由 |
 | --- | --- |
@@ -126,14 +131,14 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 | test_event_bus.py | 独立消费、退订不影响旁听者、未知对象、非阻塞入队结果；退订与统计、队列容量合并观察 |
 | test_measurement_control.py | 双 topic 顺序、溢出回执、关闭/取消、非法完整快照、tag 版本依赖和计算中换规格；旧 worker 文件的应用/跳过指标断言 |
 | test_ratio_measurement.py | 引用约束、缺源、小分母、负分母、NaN、同帧源池、无效原因及暂停/恢复；同一处理器跨帧交换数值；告警节流与到期重新告警 |
-| test_plateau_measurement.py | 同窗原始切片、输入无效、容差、超限仍反馈、警告帧身份、配置往返与后台日志释放；Qt 弹窗/窗口定位交互随 UI 删除，提醒界面属第二阶段 |
+| test_plateau_measurement.py | 同窗原始切片、输入无效、容差、超限仍反馈、警告帧身份、配置往返与后台日志释放；Qt 弹窗/窗口定位交互随 UI 删除，第二阶段 Vue 非模态提醒与 30 秒同 tag 去重由浏览器 smoke 覆盖 |
 | test_pid_controller.py | P/I/D、积分窗口、积分限幅、输出限幅、死区、重置和指标；限幅双向精确验证，避免恒定零假通过 |
 | test_feedback_worker.py | 直接公开入口、状态转换、PID 历史、sender 选择与参数、序列化、发送冷却、重叠调用、误差和趋势保护；生命周期和往返断言并入现有行为 |
 | test_feedback_manager.py | 任务注册/重复/删除、批量替换、列表/计数、目标路由和独立分发；重复 start、stop、restart 合并验证订阅不累积；夹具退出清理 manager |
 | test_feedback_command_worker.py | 动作路由、旧命令、实际执行队列回执、批次原子性、过期编辑与测量版本；不能由 manager 的直接 API 测试替代 |
 | test_feedback_setpoint.py | 设定值局部更新、保护参数不变、旧发送完成、队列排序、请求回执和编辑冲突；独立于 PID 数学与网络认证 |
 | test_feedback_isolation.py | 慢目标、每 worker 邮箱、同设备串行、淘汰帧中的无效原因、在途回收、单 worker 异常和十通道并发；保留事件控制的时序覆盖 |
-| test_feedback_safety.py | 真实 sender 的建连/远端读取/写入期间撤销、模拟隔离、代次/来源/时效/测量版本与手动放行；改用 `ScopeApplication` 真实核心 fixture，不依赖 Qt；mock apply 新语义与第一阶段不自动恢复反馈/不建 sender |
+| test_feedback_safety.py | 真实 sender 的建连/远端读取/写入期间撤销、模拟隔离、代次/来源/时效/测量版本与手动放行；改用 `ScopeApplication` 真实核心 fixture，不依赖 Qt；mock apply 新语义与默认应用不自动恢复反馈/不建 sender |
 | test_feedback_rpyc_server.py | 真实回环协议、服务暴露范围、认证/授权、TLS 配置与互操作、超时非取消、并发、监听/退出；新增/改写 `ScopeApplication` 生命周期、无帧后台状态与远程设定值 |
 | test_ad9910_sender.py | 远端方法/参数、频率和幅度映射、限幅、业务拒绝与连接归还、Worker 冷却；连接池登记并入现有场景 |
 | test_dac_sender.py | 远端电压读取、read→scale→clamp→write、set_ab/set_b、响应格式/单位/优先级及失败不写；映射默认范围并入现有场景 |
@@ -142,16 +147,18 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 | test_config_manager.py | 旧/默认配置数据方法；`SettingsStore` 用户优先/默认回退、缺失 `feedback_workers` 回退、显式 `[]` 保留、未知字段与旧字段保留、原子保存/备份、验证失败与写失败不损坏旧文件、损坏文件显式报错 |
 | test_application.py | 无 Qt 导入/`scope.ui` 不存在；启动不自动应用/采集/输出；显式 mock apply 经真实 ConfigWorker/DeviceManager/MeasurementProcessor 出帧与读数；完整测量/空列表清空；非 mock 首次 apply 仅走隔离 ART 替身、不构造模拟器；stop 幂等、线程退出、退出后命令拒绝；CLI 默认值/回环限制 |
 | test_web.py | 真实 `ScopeApplication`+Starlette TestClient：初始只读状态/配置；写请求 cookie+token+同源/无 Origin 本地；畸形 JSON/NaN/超限/未知字段 400/413；apply/measurements 走真实 Control completion；无帧状态/回执；设备与测量超时 504 且核心 Future 未取消仍完成；ASGITransport 客户端取消不取消核心；配置 HTTP 保存/回读/错误不损坏旧文件；WS 握手鉴权、越界参数 error+1008、初始 state/状态推送/波形/测量、旧代次/旧测量版本过滤、慢读连接不阻塞核心且退订清理 |
+| test_phase2_web.py | 真实 `ScopeApplication(mock)`+TestClient：设备 test 经 ConfigControl 且 mock 不伪报成功；test/retry 非法 body/鉴权前置拒绝；retry 用最后生效配置不读草稿；test/retry 超时 unknown 且核心 Future 未取消；GET /api/feedback 完整编辑数据与 add；重复/非法任务不修改；update_pid 旧 `pid_revision`/非法值拒绝；update_target 暂停待人工恢复、`target=null` 移除、旧版本拒绝；pause/resume/remove 与 resume 不绕过核心许可；反馈写路由鉴权/同源/严格 body；batch 原子与 `expected_measurement_revision` 执行期校验；超时 unknown 且核心仍完成；退出 503 保留请求身份；队列满 503 且不执行 |
+| test_phase2_restore.py | 真实 `ScopeApplication(mock)`+临时 `SettingsStore`：默认不自动恢复/不启动设备；启动恢复无帧完成测量→反馈、真实目标暂停且不创建 sender；无目标可运行、显式 `[]`/缺失不造假；测量无效/反馈批次无效/配置损坏的失败终态与原任务保留；显式恢复只恢复测量+反馈、不应用设备、不写文件；HTTP 超时未知不投递反馈；新恢复/手动反馈取消未投递旧批次；已投递批次不撤回且手动操作按序；测量变更使批次执行期拒绝；并发读取 state/feedback 不依赖帧 |
 | test_display_decimation.py | `decimate_extrema` 独立手工尖峰/全局极值保留与位置顺序、非有限 None 不补零、长度硬上限、短输入全量、空/非正预算、numpy 输入与不改写输入；不调用生产函数生成期望 |
-| test_offline_tests.py | 各 Python 审计事件阻止驱动及外网、保留回环；分类无遗漏/无重复、旧 ui 组移除、新分组选择、线程审计包含新服务线程、全量/定向互斥与 `--e2e` 映射 |
+| test_offline_tests.py | 各 Python 审计事件阻止驱动及外网、保留回环；分类无遗漏/无重复、旧 ui 组移除、新分组选择（含 `phase2` 映射）、线程审计包含新服务线程、全量/定向互斥与 `--e2e` 映射 |
 | e2e/test_web_flow.py | 真实 `ScopeApplication`+真实 HTTP/WS：模拟配置→原始帧/拟合读数独立参考→WS 波形/测量→Mean 时间窗编辑生效（与全帧参考区分）→保存临时用户草稿（未知字段/旧格式）→停止→新实例读取草稿不自动应用→显式应用/帧→显式提交草稿 Mean 得到匹配读数；配置/日志均在临时目录，无真实 ART/反馈输出 |
 | e2e/test_art_acceptance.py | CLI 参数/两模式预检、真实 ArtDevice+替身 Task、配置→帧→测量→报告、存储失败/中断/退出与报告复核；不等同于单独测驱动或 JSON 格式，也不等同于实机验收 |
 
 ## 执行与证据边界
 
-遵循 [环境指南](ENVIRONMENT.md) 使用项目解释器。V5 本次实际执行的定向范围与结果记录在 [NOW](../current/NOW.md)。经授权的 `--full` 完整套件包含 e2e；`--e2e` 是单独隔离复核，不是额外的不同覆盖。历史清理任务曾按当时用户要求执行两者，后续任务不据此默认重跑。
+遵循 [环境指南](ENVIRONMENT.md) 使用项目解释器。第二阶段实际执行的定向范围与结果记录在 [NOW](../current/NOW.md)；本次未运行 `--full`、裸 pytest/全部测试，也未连接真实 ART/输出目标。经授权的 `--full` 完整套件包含 e2e；`--e2e` 是单独隔离复核，不是额外的不同覆盖。历史清理任务曾按当时用户要求执行两者，后续任务不据此默认重跑。
 
-这些结论来自静态职责核对、离线 TestClient/模拟器与替身驱动验证，不是形式化覆盖证明，也没有以行覆盖率或变异测试分数证明所有潜在故障都已覆盖。TestClient 不是真实浏览器流程；替身 Task、假 sender 与回环服务均不能代替物理采集和真实输出验收。
+这些结论来自静态职责核对、离线 TestClient/模拟器与替身驱动验证，不是形式化覆盖证明，也没有以行覆盖率或变异测试分数证明所有潜在故障都已覆盖。TestClient 不是真实浏览器流程；第二阶段浏览器 smoke 仍只使用隔离 mock 后端与浏览器侧注入/受控状态，不等同于实机。替身 Task、假 sender 与回环服务均不能代替物理采集和真实输出验收。
 
 ## 附录：迁移前 2026-12-21 合并记录（历史，非当前测试清单）
 

@@ -49,7 +49,7 @@ Rules for AI agents working in this repository.
 
 ## Project Shape
 
-当前实现是 `codex/vue` 分支的第一阶段：独立 Python 服务（`ScopeApplication` + Starlette HTTP/WebSocket）和 Vue 3 前端，Qt 运行依赖、`scope/ui/` 与 Qt 专用入口/测试已删除。现状与证据见 [NOW](doc/current/NOW.md)，阶段范围与第二阶段缺口见 [迁移计划](doc/project/VUE_MIGRATION_PLAN.md) 和 [ACTIVE_TODO](doc/status/ACTIVE_TODO.md)。Qt 实现只由 Git 历史保留，不维护长期双前端或内部兼容层。
+当前实现是 `codex/vue` 分支的第二阶段：独立 Python 服务（`ScopeApplication` + Starlette HTTP/WebSocket）和 Vue 3 前端，Qt 运行依赖、`scope/ui/` 与 Qt 专用入口/测试已删除。第二阶段已实现设备通讯测试/人工 retry 与故障提示、完整标量/Ratio/窗口/趋势/平台告警、反馈完整编辑与启动/显式配置恢复；现场实机验收、性能对照、发布交付及未关闭事项见 [ACTIVE_TODO](doc/status/ACTIVE_TODO.md)。现状与证据见 [NOW](doc/current/NOW.md)，阶段范围见 [迁移计划](doc/project/VUE_MIGRATION_PLAN.md)。Qt 实现只由 Git 历史保留，不维护长期双前端或内部兼容层。
 
 The intended runtime architecture is:
 
@@ -58,12 +58,16 @@ hardware callback -> DeviceManager -> frame.raw -> MeasurementProcessor -> frame
 frame.raw / frame.fitted -> ScopeApplication 状态锁存 / Web 显示投影
 frame.fitted -> FeedbackManager -> FeedbackWorker
 
-Vue draft / HTTP apply -> ScopeApplication -> ConfigControl -> config.change -> ConfigWorker -> DeviceManager
+Vue draft / HTTP apply|test|retry -> ScopeApplication -> ConfigControl -> config.change -> ConfigWorker -> DeviceManager
 DeviceManager -> device.status -> ScopeApplication / Web 投影 / FeedbackManager
 ConfigControl / ConfigWorker -> config.result -> 观察者（HTTP 以原 completion 为准）
 HTTP measurements -> MeasurementControl -> measurement.specs.changed / measurement.remove
     -> MeasurementConfigWorker -> MeasurementProcessor -> measurement.status -> FeedbackManager / Web 投影
 MeasurementControl -> measurement.result -> 观察者（HTTP 以原 completion 为准）
+HTTP feedback / RPyC setpoint -> ScopeApplication -> FeedbackControl -> feedback.worker.command
+    -> FeedbackCommandWorker -> FeedbackManager -> FeedbackWorker
+Startup / HTTP config restore -> ScopeApplication 恢复编排 -> measurements applied 且取得实际 revision
+    -> FeedbackControl.load_batch(expected_measurement_revision)（不应用 device、不自动放行真实输出）
 HTTP/WS -> scope/web.py 具体业务接口与有界显示流；Vue 不直接访问驱动或任意 topic
 ```
 
@@ -71,7 +75,7 @@ HTTP/WS -> scope/web.py 具体业务接口与有界显示流；Vue 不直接访�
 
 - Runtime and business events must use `scope.runtime.EventBus`.
 - Vue 通过 `scope/web.py` 的具体业务接口接入共享 Control/EventBus；不开放任意 Python 方法、任意 topic 发布或回传内部对象。`ScopeApplication` 是唯一后台装配与生命周期入口，Web 层只做传输、序列化、输入边界与显示投影。
-- Hardware configuration changes and communication tests must use the shared `ConfigControl`, `config.change` and `ConfigWorker`.
+- Hardware configuration changes and communication tests must use the shared `ConfigControl`, `config.change` and `ConfigWorker`. `POST /api/device/test` uses the submitted draft (`action=test`) without committing config, generation or `config_revision`; `POST /api/device/retry` (`action=retry`, body `{}`) uses only the last applied configuration and never reads a draft. Neither is a pause/resume; retry is admitted only when the core's state allows it and `--mock` rejects both hardware requests.
 - `DeviceManager` owns device lifecycle, state transitions and callback bindings. Run driver operations on the device thread. Only an `applied` receipt confirms that the requested configuration started acquisition.
 - Acquisition callbacks must only create/publish `RawFrame` data and perform minimal bounded wakeups; no device calls, blocking I/O or display work in callbacks.
 - `DeviceManager` checks ART progress independently of UI and frame delivery. Hardware faults receive at most one automatic reconnect on the device thread; no automatic simulator fallback or process restart. Only a fresh valid frame from the current recovery session restores acquisition health. Real outputs still need manual rearming.
@@ -79,6 +83,8 @@ HTTP/WS -> scope/web.py 具体业务接口与有界显示流；Vue 不直接访�
 - Submit complete measurement snapshots through the shared `MeasurementControl`, including deletions. Use `measurement.result` for request outcomes and `measurement.status` for the active revision.
 - PID math must live in `PidController`.
 - Feedback runtime behavior must live in `FeedbackManager` and `FeedbackWorker`.
+- Feedback editing, target changes, pause/resume/remove and batch restore must go through the shared `FeedbackControl` (Web/启动恢复与 RPyC 共用)；PID/目标业务校验留在 Manager。`expected_pid_revision`/`expected_measurement_revision` 在核心执行边界校验，旧版本拒绝且不改 worker。`update_target` 的 `target=null` 显式移除目标；目标更新后 worker 暂停等待人工恢复；`resume` 回执只是人工放行请求，不授予许可，运行状态仍由核心健康、时效、版本与输出许可决定。
+- Configuration restore orchestration lives in `ScopeApplication` (not in Web/Vue): 只恢复 `measurements` 与 `feedback_workers`，不应用 `device`、不打开设备、不等待帧；只有测量 completion `applied` 且取得实际 `status.revision` 后才以该 revision 提交 `load_batch(expected_measurement_revision)`；测量失败/超时/取消不投递旧批次，反馈批次失败整批保留原 worker；新恢复或手动反馈操作取消尚未投递的旧恢复；旧恢复完成/取消不得覆盖新恢复状态。恢复的真实目标保持 `require_resume` 暂停、不创建 sender 或探测目标，直到本地操作员手动放行。恢复不新增 EventBus topic；阶段经 `GET /api/state` 的 `restore` 暴露（前端在 `applying_*` 期间有限轮询，不依赖新帧）。
 - Do not reintroduce `scope/processing/`.
 - Do not reintroduce `FeedbackSlot`, `DataSubscription`, `PidFeedbackSlot`, or `dispatch_raw()`.
 - Do not reintroduce Qt/PyQt6/pyqtgraph/qasync as runtime or test dependencies, or add a second UI/backend path. Display decimation must never modify `RawFrame`, measurement, PID or feedback inputs.
@@ -105,12 +111,12 @@ Current required topics:
 
 ## Web / UI Rules
 
-- Vue keeps only drafts, selection, colors and view state; it must not infer device health, output permission or applied measurement revision from waveforms or lack of frames. Read `GET /api/state` / `/api/config` and explicit receipts; a timeout or disconnect means outcome unknown and must not auto-retry writes.
-- `scope/web.py` exposes concrete business routes (`/api/state`, `/api/config`, `/api/device/apply`, `/api/measurements`, `/api/stream`) and validates JSON structure/length/unknown fields at the request boundary. Field business legality remains with existing Controls/Workers. No arbitrary topic/Python passthrough and no browser access to drivers, senders or private workers.
+- Vue keeps only drafts, selection, colors, trend/alert view state and view state; it must not infer device health, output permission or applied measurement revision from waveforms or lack of frames. Read `GET /api/state` / `/api/config` / `GET /api/feedback` and explicit receipts; a timeout or disconnect means outcome unknown and must not auto-retry writes. Trends are display-only and never write back; platform alerts never pause workers or clear valid measurements.
+- `scope/web.py` exposes concrete business routes (`/api/state`, `/api/config`, `/api/config/restore`, `/api/device/apply|test|retry`, `/api/measurements`, `/api/feedback` 查询与 workers/pid/target/pause/resume/remove/batch, `/api/stream`) and validates JSON structure/length/unknown fields at the request boundary. Field business legality remains with existing Controls/Workers. No arbitrary topic/Python passthrough and no browser access to drivers, senders or private workers.
 - Write requests require the local session cookie plus matching `X-Scope-Token`; if `Origin` is present it must match the request origin. WebSocket requires the cookie and same-origin Origin (absent Origin allowed only for local non-browser clients). Listen on loopback only; no CORS or remote access in this phase.
 - Backend state and command receipts must not depend on new frames or browser connections. `ScopeApplication` and `ScopeApplication.authoritative_state()` are the projection source; per-connection subscriptions/queues are bounded, coalesce replaceable state and are cleaned up on disconnect without stopping acquisition/measurement.
 - Display decimation (extrema-preserving, non-finite as `None`, bounded length) lives only in the Web display path. It never changes core measurement/feedback input.
-- First stage has no feedback editing, real-output arming or automatic feedback restore UI; do not present those as implemented. Work in stage 2 through the existing shared APIs.
+- 第二阶段通过现有共享 API 提供完整反馈编辑/CRUD、人工确认 resume、启动/显式配置恢复与设备 test/retry；不要把这些操作做成绕过核心许可的入口。由启动/显式恢复（`load_batch` `require_resume`）或 `update_target` 得到的带真实目标 worker 保持暂停，需人工确认 `resume` 且核心许可成立；健康 ART 上经 `FeedbackControl` 直接 `add` 的真实目标按 Manager 既有 `add_worker(require_resume=False)` 规则运行，模拟/无输出许可/故障时保持暂停（与 [FEEDBACK_SPEC](doc/specs/FEEDBACK_SPEC.md#生命周期与保护) 一致）。`resume` 只能作为放行请求，回执成功不表示正在运行或已许可，页面以 `state.feedback`/`GET /api/feedback` 为准。设备故障按 `requires_attention`/`incident_id` 非模态提示，同一故障编号不重复刷屏；未知结果重读状态、不自动重试。没有自动输出放行/禁用输出许可的额外接口，不把测试通过、应用回执、恢复成功或帧到达解释为真实输出已放行。
 
 ## Config Rules
 
@@ -118,6 +124,7 @@ Current required topics:
 - JSON persistence must explicitly serialize/deserialize dataclasses.
 - `SettingsStore` reads legacy `channels/device/measurements/feedback_workers` documents and writes drafts atomically (temporary file + replace, old file kept as `.bak`). User file wins over project default; a missing `feedback_workers` key falls back to project default, explicit `[]` is preserved; unknown fields are kept. Reading never creates files or applies hardware/feedback.
 - Saving a config draft is independent from applying it. Applying device changes must still go through `scope.hardware.DeviceConfig` and publish `config.change` via ConfigControl; measurement changes go through MeasurementControl. Do not infer applied state from a saved draft or read the draft to apply silently.
+- Configuration restore (启动或 `POST /api/config/restore`) is an explicit action owned by `ScopeApplication`: `ScopeApplication(restore_config_on_start=False)` 默认不读取真实 `~/.digital_scope`、不自动恢复；`scope.main` 默认 `restore_config_on_start=True` 并与 Web 共用同一 `SettingsStore`。它只恢复 `measurements` 与 `feedback_workers`，不应用 `device`、不写文件；`feedback_workers` 缺失时不提交批次、显式 `[]` 清空任务，真实目标保持暂停。恢复进行中不得把未终态当作完成，也不得把恢复成功当作设备已应用或输出已放行。
 
 ## Testing Rules
 
@@ -142,6 +149,8 @@ Current required topics:
 分类、改动影响映射和经授权的全量命令见[回归测试职责](doc/guides/REGRESSION_TESTS.md)。`--e2e` 选择完整端到端子集，仅在应用流程相关时运行；定向 E2E 可指定文件/节点。命令行显式选择不代替会话授权。实物操作与证据另按 [ART 验收](doc/guides/ART_ACCEPTANCE.md) 执行。
 
 离线运行器不再设置 Qt 环境；测试进程与夹具不得导入 PyQt6/pyqtgraph/qasync/`scope.ui`。`RUNTIME_THREADS` 审计包含设备、测量、异步服务、模拟器与反馈 RPyC 线程；新增后台线程须纳入并验证退出清理。
+
+第二阶段后端契约/恢复安全回归归入 `phase2` 分类（`test_phase2_web.py`、`test_phase2_restore.py`）；浏览器 smoke 覆盖设备 test/retry/故障、完整测量/趋势/平台告警、反馈 CRUD/目标暂停/人工 resume 与配置恢复。运行方式仍是定向选择，具体结果与覆盖只在 [NOW](doc/current/NOW.md) 维护。
 
 Current test baseline and evidence: [`doc/current/NOW.md`](doc/current/NOW.md).
 
@@ -174,10 +183,10 @@ git diff --check
 
 | 修改范围 | 权威入口与实现 | 相邻风险 |
 | --- | --- | --- |
-| 设备采集/恢复 | [架构](doc/project/ARCHITECTURE.md)、DeviceManager、ConfigWorker、ART 驱动 | 设备线程、当前代次首帧、一次恢复、释放失败与输出撤销 |
+| 设备采集/恢复 | [架构](doc/project/ARCHITECTURE.md)、DeviceManager、ConfigWorker、ART 驱动 | 设备线程、当前代次首帧、一次恢复、释放失败与输出撤销；test/retry 经 ConfigControl、retry 用最后生效配置 |
 | 测量/窗口/版本 | [EventBus 规范](doc/specs/EVENTBUS_SPEC.md)、MeasurementControl/Processor | 完整快照、删除/Ratio 依赖、旧结果与无效原因锁存 |
-| PID/反馈/发送器 | [反馈规范](doc/specs/FEEDBACK_SPEC.md)、FeedbackControl/Manager/Worker、PidController | 当前许可、时效、版本、在途撤销与目标协议 |
-| UI/配置/服务化 | [迁移计划](doc/project/VUE_MIGRATION_PLAN.md)、scope/main.py、scope/application.py、scope/web.py、scope/config/settings.py、frontend/ | 草稿与生效、配置回读/恢复、非阻塞请求、客户端取消/超时、浏览器断连与每连接队列有界 |
+| PID/反馈/发送器 | [反馈规范](doc/specs/FEEDBACK_SPEC.md)、FeedbackControl/Manager/Worker、PidController | 当前许可、时效、版本、在途撤销与目标协议；Web 编辑/CRUD 与恢复只经共享 Control，`resume` 不授予许可 |
+| UI/配置/服务化 | [迁移计划](doc/project/VUE_MIGRATION_PLAN.md)、scope/main.py、scope/application.py、scope/web.py、scope/config/settings.py、frontend/ | 草稿与生效、启动/显式恢复顺序与取消、非阻塞请求、客户端取消/超时、浏览器断连与每连接队列有界、`restore` 阶段轮询 |
 | 测试与证据 | [回归职责](doc/guides/REGRESSION_TESTS.md)、scripts/run_offline_tests.py、[ART 验收](doc/guides/ART_ACCEPTANCE.md) | 分类映射、导入/网络隔离、真实接口与现场授权 |
 
 - 跨模块重构或改动安全/持久化边界后做有界审查：只检查本次调用链及相邻边界的权威状态、重复机制、取消/超时、退出清理与证据去向；不要升级成全仓审计或全量回归。

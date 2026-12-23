@@ -4,8 +4,8 @@ status: active
 scope: acceptance.art
 authority: supporting
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-22"
-applies_to: codex/vue first-stage working tree, offline verification only; ART acceptance tool unchanged
+last_verified: "2026-12-23"
+applies_to: codex/vue second-stage working tree, offline verification only; ART acceptance tool unchanged
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
@@ -35,7 +35,7 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 1. 记录代码版本、工作树差异、解释器、驱动和 DLL 版本。按设备标签与厂商工具核实型号、序列号和系统设备名。使用实际资料确认允许的接线、端接、量程、触发来源和工况，不采用代码中的默认设备名或静态设备信息作为实物确认。
 2. 确认该设备允许停止、重建、驱动重试及可能的复位。关闭同设备的浏览器/GUI、诊断和采集程序，隔离作用于实验装置的反馈链路。事先写下每个待验通道的参考波形、预期均值、峰峰值、容差和触发条件。缺少现场条件时停在预检步骤。
-3. 准备专用 JSON：复制 `config/default_config.json`（或经第一阶段 Vue 服务保存后复制临时用户草稿）到证据目录，按批准工况编辑其中 `device` 段；保留操作员原配置，不要把测试配置写回用户 `~/.digital_scope`。文件内 `device.params` 提供设备名、AI 范围、端接、读取超时及触发参数，`device.config` 提供采样率、启用通道、每帧点数、模式和各通道量程；时间长度最终以 `record_length / sample_rate` 为准。请确认文件内的实际数值，不要通过验收脚本隐含自动应用草稿。
+3. 准备专用 JSON：复制 `config/default_config.json`（或经现行 Vue 服务保存后复制临时用户草稿）到证据目录，按批准工况编辑其中 `device` 段；保留操作员原配置，不要把测试配置写回用户 `~/.digital_scope`。文件内 `device.params` 提供设备名、AI 范围、端接、读取超时及触发参数，`device.config` 提供采样率、启用通道、每帧点数、模式和各通道量程；时间长度最终以 `record_length / sample_rate` 为准。请确认文件内的实际数值，不要通过验收脚本隐含自动应用草稿。
 4. 将专用 JSON 放在已有且可写的证据目录。工具只使用 `device` 段，忽略保存的反馈、显示和测量配置。不要把原始用户配置、令牌、私钥或未经审核的日志放进仓库。
 
 ## 2. 预检与信号准备
@@ -104,7 +104,7 @@ Get-FileHash -LiteralPath $scopeReport -Algorithm SHA256
 
 ## 5. 人工验收与交接
 
-额外 Web/浏览器验收需单独安排；第一阶段页面只覆盖模拟配置/波形/Mean/草稿闭环，ART 配置测试/retry 与反馈操作属第二阶段。`scope.main` 启动不自动应用配置/打开设备，只有显式 apply 才尝试 ART；`--no-rpyc` 只关闭入站服务，不解除对 RPyC 包的导入依赖。第一阶段不会自动恢复项目默认/用户草稿中的反馈任务。人工验收前先核对默认设备、用户配置和项目配置文件，确保测试环境没有未批准的输出或网络目标；禁止与命令行采集同时占用设备。
+额外 Web/浏览器验收需单独安排；当前 Vue 页面覆盖设备 apply/test/retry 与故障提示、完整测量/Ratio/窗口/趋势/平台告警、反馈编辑与配置恢复，但 ART 实操仍以本页批准流程为准。`scope.main` 启动不自动应用设备配置、不打开 ART，只有显式 apply 才尝试 ART；产品入口默认启动恢复配置中的 `measurements` 与 `feedback_workers`（不打开设备、不等待帧）。`--no-rpyc` 只关闭入站服务，不解除对 RPyC 包的导入依赖。启动/显式恢复的带真实目标 worker 保持暂停，需经人工 `resume` 确认与核心健康/时效/版本/输出许可后才会写入。人工验收前先核对默认设备、用户配置和项目配置文件，确保测试环境没有未批准的输出或网络目标；禁止与命令行采集同时占用设备。
 
 | 项目 | 通过所需人工证据 |
 | --- | --- |

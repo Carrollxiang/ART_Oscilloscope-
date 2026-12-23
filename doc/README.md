@@ -4,7 +4,7 @@ status: active
 scope: documentation.navigation
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-22"
+last_verified: "2026-12-23"
 applies_to: repository documentation
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
@@ -22,15 +22,16 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 | 核对工程原则、变更边界和兼容性 | [AGENTS](../AGENTS.md) → [架构职责与校验](project/ARCHITECTURE.md) → [回归职责](guides/REGRESSION_TESTS.md) |
 | 修改实现 | [AGENTS](../AGENTS.md) → NOW → 对应规范 → 代码与测试 |
 | 配置环境、启动或测试 | [环境与运行指南](guides/ENVIRONMENT.md) |
-| 启动第一阶段 Vue/Python 服务、编辑设备/Mean 并保存草稿 | [环境与运行指南](guides/ENVIRONMENT.md#启动与停止) → [Web 接口契约](guides/ENVIRONMENT.md#第一阶段可用操作) → [NOW](current/NOW.md) |
+| 启动 Vue/Python 服务，编辑设备/完整测量、趋势、反馈与恢复 | [环境与运行指南](guides/ENVIRONMENT.md#启动与停止) → [第二阶段可用操作](guides/ENVIRONMENT.md#第二阶段可用操作) → [前端说明](../frontend/README.md) |
 | 维护回归、合并重复测试、核对保留理由 | [回归测试职责](guides/REGRESSION_TESTS.md) → [当前验证结果](current/NOW.md) |
 | 运行离线端到端测试、准备 ART 实机验收和复核证据 | [ART 采集验收](guides/ART_ACCEPTANCE.md) → [当前验证边界](current/NOW.md) |
 | 通过 RPyC 查询或修改反馈测量设定值 | [远程反馈控制指南](guides/FEEDBACK_RPYC.md) → [反馈规范](specs/FEEDBACK_SPEC.md) |
 | 硬件恢复失败、查看日志与手动重试 | [环境指南](guides/ENVIRONMENT.md#硬件错误与人工处理) → [架构](project/ARCHITECTURE.md#硬件错误与一次恢复) |
 | 修改事件与线程路由 | [EventBus 规范](specs/EVENTBUS_SPEC.md) → 架构 |
-| 定位测量窗口、编辑窗口与设置平台告警 | [环境与运行指南](guides/ENVIRONMENT.md#测量窗口与平台告警操作) → [反馈规范](specs/FEEDBACK_SPEC.md#平台平均值诊断首版仅告警) |
+| 编辑完整测量窗口、Ratio、趋势与平台告警 | [环境与运行指南](guides/ENVIRONMENT.md#完整测量窗口与趋势) → [反馈规范](specs/FEEDBACK_SPEC.md#平台平均值诊断首版仅告警) |
+| 编辑反馈任务、人工放行或执行启动/显式配置恢复 | [环境与运行指南](guides/ENVIRONMENT.md#反馈编辑与人工放行) → [反馈规范](specs/FEEDBACK_SPEC.md#配置恢复与拒绝) → [前端说明](../frontend/README.md) |
 | 修改 PID、反馈命令或发送器 | [反馈规范](specs/FEEDBACK_SPEC.md) → [待办](status/ACTIVE_TODO.md) |
-| 核对 Vue 替换 Qt 的范围、阶段验收与第二阶段缺口 | [分阶段迁移方案](project/VUE_MIGRATION_PLAN.md) → [待办](status/ACTIVE_TODO.md) → [当前状态](current/NOW.md) |
+| 核对 Vue 替换 Qt 的范围、阶段验收与未关闭项 | [分阶段迁移方案](project/VUE_MIGRATION_PLAN.md) → [待办](status/ACTIVE_TODO.md) → [当前状态](current/NOW.md) |
 | 查看演进与后续方向 | [路线图](status/ROADMAP.md) → 待办 |
 | 整理或新增文档 | [元数据规则](governance/DOCUMENT_METADATA.md) → [ADR 0001](adr/0001-document-governance.md) |
 | 查历史方案与记录 | [归档索引](archive/INDEX.md)，不作为当前实现依据 |

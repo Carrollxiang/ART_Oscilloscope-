@@ -4,8 +4,8 @@ status: active
 scope: runtime.eventbus-contract
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-22"
-applies_to: codex/vue first-stage working tree; ScopeApplication + Starlette Web + Vue, Qt removed
+last_verified: "2026-12-23"
+applies_to: codex/vue second-stage working tree; ScopeApplication + Starlette Web + Vue, Qt removed; device test/retry, feedback Web editing and config restore added
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
@@ -14,7 +14,7 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 以 [ScopeApplication 和验收工具共用的 topic 注册](../../scope/runtime/topics.py) 和 [EventBus 实现](../../scope/runtime/event_bus.py) 核对。架构约束见 [AGENTS](../../AGENTS.md)，线程分工见 [架构](../project/ARCHITECTURE.md)。
 
-本次核对覆盖 `codex/vue` 第一阶段的设备、测量、反馈、服务化与验收流程；topic 集合和队列契约未变，Qt 消费端由 `ScopeApplication` 锁存与 `scope/web.py` 投影接替。证据包含离线/TestClient/构建、真实 Edge 浏览器隔离 mock 闭环与全新无 Qt 临时 venv 闭环，不包含实机验收。
+本次核对覆盖 `codex/vue` 第二阶段的设备 test/retry、Web 反馈编辑与配置恢复编排；topic 集合和队列契约未变，Qt 消费端由 `ScopeApplication` 锁存与 `scope/web.py` 投影接替。证据范围与结果见 [NOW](../current/NOW.md)，不包含实机验收。
 
 ## 平台诊断载荷
 
@@ -22,7 +22,7 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 `frame.fitted` 的 `FittedSnapshot.plateau_quality` 是 tag → PlateauQuality，包含 `mean`、`vpp`、`limit`、`sample_count`、`start_ms`、`end_ms`、`exceeded`。只为启用检查且可计算的 Mean 生成。超限仅是诊断，不加入 `invalid_reasons`，不从 `event_measurements` 删除值。既有无效测量语义及按 tag 锁存保持不变。
 
-超限只作为 `plateau_quality` 诊断随 `FittedSnapshot`/WS `measurement` 消息传递，不承担反馈业务。第一阶段 Web 不提供平台告警弹窗或 30 秒限流提醒（旧 Qt 行为随 UI 删除，属第二阶段）；`ScopeApplication` 与 Web 显示只展示读数/无效原因，不重新计算平台特征。显示读数只在来源、代次与当前测量版本匹配时配对，不从波形或缺帧推断状态。
+超限只作为 `plateau_quality` 诊断随 `FittedSnapshot`/WS `measurement` 消息传递，不承担反馈业务。Vue 对当前设备代次与测量 revision 匹配快照中的 `exceeded` 项显示非模态平台告警（均值、Vpp、阈值、窗口），同 tag 30 秒内不重复提示，并提示“反馈继续运行，请核对窗口位置”；不暂停 worker、不清除有效测量，旧快照不触发提醒。`ScopeApplication` 与 Web 只透传诊断字段，不重新计算平台特征。显示读数只在来源、代次与当前测量版本匹配时配对，不从波形或缺帧推断状态。
 
 ## 现行 topics
 
@@ -32,14 +32,14 @@ maxsize 是每个订阅队列的容量，不是全 topic 共用容量。
 | --- | --- | --- | --- | --- |
 | `frame.raw` | RawFrame | 2 | drop_oldest | DeviceManager → MeasurementProcessor、每连接 WebSocket 波形投影、临时通讯测试订阅 |
 | `frame.fitted` | FittedSnapshot | 2 | drop_oldest | MeasurementProcessor → ScopeApplication 状态锁存、WebSocket 测量投影、FeedbackManager |
-| `config.change` | ConfigChange | 8 | block | Web 设备接口、验收工具和通讯测试 → ConfigControl → ConfigWorker |
+| `config.change` | ConfigChange | 8 | block | Web 设备接口（apply/test/retry）、验收工具和通讯测试 → ConfigControl → ConfigWorker |
 | `config.result` | ConfigResult | 32 | drop_oldest | ConfigControl / ConfigWorker → 事件观察者（Web 以原请求 completion 为准） |
 | `measurement.specs.changed` | MeasurementSpecsChanged | 4 | drop_oldest | MeasurementControl → MeasurementConfigWorker，编辑或整体替换 |
 | `measurement.remove` | MeasurementSpecsChanged | 8 | drop_oldest | MeasurementControl → MeasurementConfigWorker，单行删除后的完整快照 |
 | `measurement.result` | MeasurementResult | 32 | drop_oldest | MeasurementControl → 事件观察者（Web 以原请求 completion 为准） |
 | `measurement.status` | MeasurementStatus | 1 | drop_oldest | MeasurementProcessor → ScopeApplication/Web state、FeedbackManager 和写前检查 |
-| `feedback.worker.command` | FeedbackCommand | 32 | block | RPyC / 共享控制入口（第二阶段 Web 反馈操作）→ FeedbackControl → FeedbackCommandWorker |
-| `feedback.status` | FeedbackStatusSnapshot | 2 | drop_oldest | FeedbackManager → ScopeApplication 锁存 → Web state / RPyC 查询 |
+| `feedback.worker.command` | FeedbackCommand | 32 | block | RPyC / Web 反馈操作与配置恢复 / 共享控制入口 → FeedbackControl → FeedbackCommandWorker |
+| `feedback.status` | FeedbackStatusSnapshot | 2 | drop_oldest | FeedbackManager → ScopeApplication 锁存 → Web state / `GET /api/feedback` / RPyC 查询 |
 | `device.status` | DeviceStatus | 1 | drop_oldest | DeviceManager → ScopeApplication/Web state、FeedbackManager 和 worker 写前检查 |
 | `runtime.metrics` | RuntimeMetricsSnapshot | 2 | drop_oldest | ScopeApplication 周期任务 → 诊断消费者（如 scripts/mem_profiler.py） |
 
@@ -52,6 +52,8 @@ maxsize 是每个订阅队列的容量，不是全 topic 共用容量。
 - 自动恢复由 ConfigWorker 调用 DeviceManager，在设备线程执行；不新增 EventBus topic。采集线程健康回调只报告故障，UI 只提交命令和展示状态。硬件模式始终不回退模拟器。
 - `runtime.metrics.device` 包含 `state` 和累计 `stalls`。有 ART 会话时另含 `phase`（`starting`、`samples`、`waiting_trigger` 或 `frame`）、`silence_timeout_s`、`progress_age_s`、`frame_age_s`。没有帧时帧龄为空，正常等待触发期间帧龄可以大于进度年龄。
 - Web 每连接投影和反馈使用独立有界队列。此状态 topic 不重放历史，也不替代逐请求的 `config.result`；无浏览器连接时 `ScopeApplication` 仍锁存状态。
+
+第二阶段新增的设备、反馈与恢复路由没有增加 topic：恢复阶段由 `ScopeApplication` 在进程内记录并经 `GET /api/state` 投影（前端在 `applying_*` 期间轮询），不发布新的 EventBus 事件。
 
 ## API 与背压
 
@@ -76,6 +78,8 @@ EventBus 是线程安全的进程内 pub/sub，没有网络或跨进程传输功
 ### 设备命令与回执
 
 [ConfigChange / ConfigResult](../../scope/runtime/config_change.py) 在进程内关联命令和终态。面板、文件应用和通讯测试共享 ConfigWorker 提供的 [ConfigControl](../../scope/runtime/config_control.py)。`submit(params, config, action="apply")` 复制参数与设备配置，分配递增的 `change_id` 和唯一的 `request_id`，生成带 `timestamp`、`action`、`device_config`、`art_params` 和 `completion` 的命令。`action` 取 `apply`、`test` 或 `retry`。`retry` 仅在 `requires_attention` 时接收，忽略载荷中的草稿参数，使用管理器最近生效配置开启新的显式连接流程；模拟模式拒绝。ConfigWorker 是唯一业务消费者，额外订阅者接收命令不代表它已入队。
+
+Web 现行设备入口：`POST /api/device/apply`（完整 7 个 `art_params` + 10 个 `DeviceConfig` 字段，action=apply）、`POST /api/device/test`（与 apply 相同请求体，action=test；测试成功不提交配置，不改变设备代次与 `config_revision`）、`POST /api/device/retry`（请求体必须为 `{}`，以空参数与默认 `DeviceConfig` 提交 action=retry，由核心使用最后已生效配置，绝不读取页面草稿）。三者均经共享 `ConfigControl` 异步等待原 completion；`test_passed` 不能解释为配置生效或设备健康，`retry` 在模拟模式或无故障上下文返回 `mock`/`invalid` 等业务结果。显式 `--mock` 拒绝 `test`/`retry` 硬件请求，但允许 `apply` 启动模拟器。
 
 终态包含 `change_id`、`request_id`、`action`、`outcome`、`message`、`status`。`status` 是处理时的设备快照，入队前被拒绝时为空。`ok` 仅对 `applied` 和 `test_passed` 为真。
 
@@ -120,16 +124,39 @@ EventBus 是线程安全的进程内 pub/sub，没有网络或跨进程传输功
 
 ### 反馈命令与状态
 
-`FeedbackCommand` 支持 add / pause / resume / remove / update_pid / update_target / load_batch / set_setpoint。按动作携带 `config`、`pid_config`、`config_list`、`setpoint`、`expected_pid_revision` 或 `expected_measurement_revision`。`request_id` 关联进程内 `completion` Future。Future 不进入 RPyC 返回值或 JSON 配置。
+`FeedbackCommand` 支持 add / pause / resume / remove / update_pid / update_target / load_batch / set_setpoint。按动作携带 `config`、`raw_config`（Web add 由 Manager `parse_worker_config` 权威校验）、`pid_config`、`target`（`update_target` 可为 `null` 显式移除；未提供时兼容旧调用从 `config.target` 读取）、`config_list`、`setpoint`、`expected_pid_revision` 或 `expected_measurement_revision`。`request_id` 关联进程内 `completion` Future。Future 不进入 RPyC 返回值或 JSON 配置。
 
 `FeedbackCommandWorker` 持有业务订阅并提供绑定该队列的 `FeedbackControl`。UI、启动恢复、文件加载与 RPyC 共用此入口。入口在同一锁内编号和发布，通过 `confirm` 单独确认消费者接收。旁听者接收不能掩盖队列满或业务订阅缺失。未入队、退出、跳过、失败和成功都完成回执。等待超时不会取消已提交的命令。
 
-反馈恢复编排（在测量回执后提交带 `load_batch.expected_measurement_revision` 的批次、旧恢复取消）在旧 Qt 面板中实现，第一阶段尚未迁入 Web/application，列第二阶段待办；`FeedbackControl` 与 Manager 的批次校验/过期版本拒绝语义仍保留，第二阶段的调用方必须等待匹配的测量回执再提交。任务批次语义见 [反馈规范](FEEDBACK_SPEC.md)。
+Web 现行反馈入口（写操作全部经 `FeedbackControl`，不直接调用 Manager 写方法）：
 
-`FeedbackStatusSnapshot` 包含 workers、running_count、total_count 和 timestamp；各 worker 状态包括读数、误差、PID 参数、目标信息、sender_error、stop_reason、frames_skipped、frames_coalesced 和 pid_revision。帧分发触发的全量快照限至 10 Hz，控制变更立即发布。`ScopeApplication` 在 `start()` 后独立订阅并锁存最新快照，无采集帧/无浏览器连接时也更新 `authoritative_state()`；第一阶段 Web 不自动恢复 `feedback_workers`，`known:false` 不得默认成空闲。
+| 路由 | 请求体 | 对应 action / 语义 |
+| --- | --- | --- |
+| `GET /api/feedback` | — | 从 Manager 当前 worker 对象读取完整编辑数据：`{ok, workers:[{worker_id, measurement_key, status, pid_revision, pid_config(10 字段), target:null\|目标对象}], running_count, total_count}`；不依赖旧状态或草稿 |
+| `POST /api/feedback/workers` | `{worker_id, measurement_key, pid_config, target}` | `add`；重复 ID、非法 PID/目标由 Manager 权威拒绝 |
+| `PUT /api/feedback/workers/{worker_id}/pid` | `{pid_config, expected_pid_revision}` | `update_pid`；旧版本或非法值拒绝且不改 worker、不递增版本 |
+| `PUT /api/feedback/workers/{worker_id}/target` | `{target: null\|目标对象, expected_pid_revision}` | `update_target`；`null` 显式移除目标；旧版本拒绝；成功后暂停等待人工恢复 |
+| `POST /api/feedback/workers/{worker_id}/pause`、`/resume` | `{}` | `pause` / `resume`；`resume` 只是人工放行请求，不授予许可，能否运行仍由核心健康、时效、版本与输出许可决定 |
+| `DELETE /api/feedback/workers/{worker_id}` | 无 body | `remove` |
+| `POST /api/feedback/batch` | `{configs, expected_measurement_revision}` | `load_batch`；整批原子校验，失败保留原任务，执行时校验实际测量 revision |
+
+反馈响应统一为 `{ok, action, worker_id, request_id, change_id, error_code: str|null, message}`（7 字段）；成功时 `error_code=null`。业务拒绝返回 HTTP 200 `ok:false`、`queue_full`/`service_stopping` 返回 503，均不携带 `outcome`；只有等待超时返回 504，在此 7 字段之外另带 `outcome:"unknown"`、`error_code:"wait_timeout"`，保留请求编号，核心命令不被取消。写请求沿用 cookie、同源 Origin 与 `X-Scope-Token`，并做严格 JSON/大小边界检查；`GET` 不要求写令牌。`GET /api/feedback` 提供完整编辑数据，实时运行状态仍以 `feedback.status` 的 state 投影为准；resume 回执成功不表示 worker 正在运行。
+
+恢复编排由 `ScopeApplication` 拥有，启动恢复与 `POST /api/config/restore` 共用同一实现，不依赖浏览器连接或新帧：
+
+- 启动恢复：`scope.main` 以 `restore_config_on_start=True` 构造并让 Web 共用同一 `SettingsStore`；`ScopeApplication` 构造默认 `False`（不读取真实 `~/.digital_scope`，供单测/嵌入调用方显式开启）。只恢复配置中的 `measurements` 与 `feedback_workers`，不应用 `device`、不打开设备、不等待帧；真实目标 worker 保持暂停、不创建 sender，直到本地操作员手动放行。
+- 显式恢复：`POST /api/config/restore` 请求体精确 `{config, restore_feedback}`；只恢复 `measurements` 与（`restore_feedback=true` 时）`feedback_workers`，不保存文件、不应用 `device`。
+- 顺序与失败：提交完整测量快照，只有 completion `applied` 且取得实际 `status.revision` 后才以该 revision 提交 `load_batch(expected_measurement_revision=实际 revision)`；测量失败、超时或取消不投递反馈并保留原 worker；反馈批次失败整批保留原 worker；`feedback_workers` 缺失时不提交批次、显式 `[]` 提交空批次；配置读取失败使恢复进入失败终态但服务继续运行。
+- 取消与并发：新的恢复或任一 Web 手动反馈写操作在恢复锁内取消“尚未投递反馈”的旧恢复，并保证检查与投递之间不被插入；已投递的批次不撤回，按 EventBus 顺序与 `expected_measurement_revision` 执行；旧恢复的取消或完成不覆盖新恢复状态与 worker；服务退出取消未完成恢复。每阶段恢复等待上限为 `ScopeApplication.restore_timeout_s`（默认 10 s），与 Web `action_timeout_s`（默认 10 s）为两层。HTTP 等待超时：反馈尚未投递时取消该恢复并返回 `outcome=unknown`、`error_code=wait_timeout`；已投递时只结束等待并返回未知，不撤回核心命令；超时/expired 不补投反馈。
+- 响应：`{ok, restore_id, outcome, message, measurement_revision, measurement, feedback, [error_code]}`；`outcome` 可为 `applied`、`measurement_invalid`、`measurement_<outcome>`、`feedback_failed`、`cancelled`、`unknown` 以及启动加载失败的 `config_invalid`/`config_load_failed`；`measurement` 同 `PUT /api/measurements` 结果体，`feedback` 同反馈命令响应。`applied` 为 HTTP 200 `ok:true`；`cancelled`/`measurement_*`/`feedback_failed` 等失败终态为 HTTP 200 `ok:false`；只有 `unknown`（含等待超时）为 HTTP 504 并附 `error_code:"wait_timeout"`。
+- 状态：`GET /api/state` 与 WS `state` 增加只读 `restore`：`{known:true, restore_id, source:"startup|web|none", phase:"idle|applying_measurements|applying_feedback|applied|failed|cancelled", outcome, message, measurement_revision}`；初始 `idle`/`restore_id=0`。恢复不增加 EventBus topic，WS 不单独推送恢复阶段变化，仅在初始 `state` 与既有状态事件触发重读时携带最新 `restore`；前端在 `applying_*` 期间有限轮询 `GET /api/state` 直到终态，不依赖新帧。
+
+任务批次语义见 [反馈规范](FEEDBACK_SPEC.md)；实现入口见 [application.py](../../scope/application.py) 的 `start_restore`/`_execute_restore`、`cancel_pending_restore`/`expire_restore` 与 `submit_feedback_command`。
+
+`FeedbackStatusSnapshot` 包含 workers、running_count、total_count 和 timestamp；各 worker 状态包括读数、误差、PID 参数、目标信息、sender_error、stop_reason、frames_skipped、frames_coalesced 和 pid_revision。帧分发触发的全量快照限至 10 Hz，控制变更立即发布。`ScopeApplication` 在 `start()` 后独立订阅并锁存最新快照，无采集帧/无浏览器连接时也更新 `authoritative_state()`。`ScopeApplication` 默认不恢复 `feedback_workers`，`scope.main` 默认只恢复测量/反馈且不放行真实输出；`feedback.known:false` 不得默认成空闲。
 
 ## 验证与修改规则
 
-跨线程路径见 [Web 端到端用例](../../tests/e2e/test_web_flow.py) 和 [ART 验收用例](../../tests/e2e/test_art_acceptance.py)。设备用例见 [test_device_manager.py](../../tests/test_device_manager.py) 和 [test_application.py](../../tests/test_application.py)。Web/配置契约见 [test_web.py](../../tests/test_web.py)、[test_offline_tests.py](../../tests/test_offline_tests.py)、[test_config_manager.py](../../tests/test_config_manager.py)。其他相关回归文件包括 [test_event_bus.py](../../tests/test_event_bus.py)、[test_measurement_control.py](../../tests/test_measurement_control.py)、[test_feedback_command_worker.py](../../tests/test_feedback_command_worker.py) 和 [test_feedback_manager.py](../../tests/test_feedback_manager.py)。测试范围及最新结果只在 [NOW](../current/NOW.md) 维护。
+跨线程路径见 [Web 端到端用例](../../tests/e2e/test_web_flow.py) 和 [ART 验收用例](../../tests/e2e/test_art_acceptance.py)。设备用例见 [test_device_manager.py](../../tests/test_device_manager.py) 和 [test_application.py](../../tests/test_application.py)。Web/配置契约见 [test_web.py](../../tests/test_web.py)、[test_phase2_web.py](../../tests/test_phase2_web.py)、[test_phase2_restore.py](../../tests/test_phase2_restore.py)、[test_offline_tests.py](../../tests/test_offline_tests.py)、[test_config_manager.py](../../tests/test_config_manager.py)。其他相关回归文件包括 [test_event_bus.py](../../tests/test_event_bus.py)、[test_measurement_control.py](../../tests/test_measurement_control.py)、[test_feedback_command_worker.py](../../tests/test_feedback_command_worker.py) 和 [test_feedback_manager.py](../../tests/test_feedback_manager.py)。测试范围及最新结果只在 [NOW](../current/NOW.md) 维护。
 
 topic 改动须同时更新本表、生产/消费路径、必要测试和 AGENTS 的 topic 列表；实机和端到端验收见 [待办](../status/ACTIVE_TODO.md)。

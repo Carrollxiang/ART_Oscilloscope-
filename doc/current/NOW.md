@@ -5,7 +5,7 @@ scope: project.current-state
 authority: canonical
 owner: ART Oscilloscope maintainers
 last_verified: "2026-12-23"
-applies_to: codex/vue first-stage working tree (ScopeApplication + Starlette Web + Vue, Qt removed); offline/TestClient/build/real-browser/clean-Qt-free-env evidence only
+applies_to: codex/vue second-stage working tree (ScopeApplication + Starlette Web + Vue, Qt removed); offline/TestClient/build/real-browser mock evidence; stage 2 integrated and verified
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
@@ -14,9 +14,85 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md) 及 [EventBus 规范](../specs/EVENTBUS_SPEC.md) 为准。
 
+## 2026-12-23 桌面页眉与导航（工作树）
+
+基线为 `codex/vue` 的 `49f96bbcef034501890a6461e8aae810a3098fa6`。在已有桌面工具页的未提交工作树上调整 Vue 导航、标题、样式、静态入口和定向浏览器检查。主视图“反馈监控”“波形诊断”右侧依次为“采集设置”“测量编辑”“反馈任务管理”“配置文件”。状态计数预告下一项，点击只定位任务。操作路径见[前端说明](../../frontend/README.md)。
+
+本轮验证使用 Windows、Node 26.15.0 和无头 Edge 159。耗时含命令启动。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 前端检查与构建 | `npm --prefix frontend run typecheck` 通过，5.01 s。`npm --prefix frontend run build -- --outDir <独立暂存目录>` 通过，50 模块，6.79 s。保留原静态资源，`frontend/dist/index.html` 引用 `index-yTZ4hKAC.js` 和 `index-C8RTqNGm.css`。 |
+| 最终静态入口 | `node frontend/scripts/desktop.mjs` 通过 67 项，17.45 s。回环地址拦截请求，1、3、30 个任务及 8 小时合成数据，覆盖四种常用桌面尺寸、2524 像素宽页眉、30 项暂停时循环定位、计数变化时入口位置、工具标题与返回、明暗主题和跨页联动。临时截图目录 `scope-desktop-gZdi0Q`。 |
+| 补充布局检查 | 对暂存产物注入合成数据，五类状态计数各 10 项同时显示。在 1080 至 2524 像素间选取 14 种桌面宽度，页眉无重叠、截字或溢出。另核对四个工具页标题和从工具页定位暂停任务，合计 4.65 s。 |
+| 现有本机模拟服务 | 独立浏览器会话以 1683×930、1.5 倍像素密度打开最终入口，2.82 s。只读取同源静态资源、状态、配置、反馈和显示流。30 个任务均已暂停，提示与点击定位均指向 `w1`，可从反馈任务管理返回监控页。无写请求。 |
+
+本轮只改桌面界面及相应验证和说明。未重启服务，未执行后端全量回归、未接入 ART 或真实输出。下文保留此前各轮的入口和验证记录。
+
+## 2026-12-23 桌面工具页接入（页眉调整前的工作树）
+
+基线为 `codex/vue` 的 `49f96bbcef034501890a6461e8aae810a3098fa6`。在已有第二阶段和桌面双页的未提交工作树上更新 Vue、样式、静态资源、浏览器用例及说明。本轮沿用现有 Python 服务、接口、配置语义与输出许可路径。
+
+- 设备、测量、反馈设置、配置、多路趋势和运行详情接入同一工作区。返回原页保留通道与草稿，切页重新锁定窗口。运行详情与测量页共用当前匹配帧及帧龄。设备测试、重试、应用分别保留回执。配置页预览待恢复的任务列表，区分显式清空与未指定列表。
+- 反馈设置按实时 Worker 建立可搜索的索引，右侧查看单个任务的状态、近 60 秒订阅测量、PID 与目标。状态未知时关闭旧确认，保留草稿。任务、测量、波形与总览可互相定位。生效测量有多个订阅时可指定 Worker。多路趋势支持同帧读数、筛选、单独显示与定位。
+- 当时入口 `frontend/dist/index.html` 使用 `index-CtMOiyg4.js`、`index-DK_kFLu2.css`。为保留原有未跟踪资源，先在独立目录构建，再同步入口和本次引用的文件。桌面使用路径见 [前端说明](../../frontend/README.md)。
+
+本轮验证使用 Windows、Node 26.15.0、系统 Edge 无头模式，时间含命令启动。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 前端检查 | `npm --prefix frontend run typecheck` 通过，17.12 s。`npm --prefix frontend run test:observations` 通过 7 项，8.60 s，含时间裁剪、缺测、目标变化与波形取值。 |
+| 构建 | `npm --prefix frontend run build -- --outDir <独立暂存目录>` 通过，50 模块，18.56 s。 |
+| 最终静态入口，合成测量 | `node frontend/scripts/desktop.mjs` 通过 63 项，26.94 s。拦截页面请求，使用 1/3/30 个任务和 8 小时合成数据，检查四种桌面尺寸（1280×720、1366×768、1440×900、1920×1080）、明暗主题、跨页草稿、窗口及多订阅联动、未知状态下关闭放行确认、趋势定位、帧号更新、迟到帧与版本切换。临时截图目录 `scope-desktop-DyaNQp`。 |
+| 最终静态入口，隔离模拟服务 | `node frontend/scripts/smoke.mjs` 通过 632 项断言，66.36 s。项目 `.venv`、离线守卫、`--mock --no-rpyc`、独立临时配置和回环随机端口，覆盖启动只读、设备操作与故障、测量/趋势/平台告警、反馈编辑和确认、并发版本及超时、保存与恢复。临时目录 `scope-vue-smoke-IcgUpQ`。 |
+
+本轮只修改前端及相邻测试与说明，未运行 Python 全量回归、连续 8 小时实测、真实 ART 采集或 DAC/RF 输出。下方各节保留改版前的证据。
+
+## 2026-12-23 桌面反馈总览、示波诊断与反馈编辑复核（工具页接入前的工作树）
+
+基线为 `codex/vue` 的 `49f96bbcef034501890a6461e8aae810a3098fa6`，包含此前未提交的第二阶段实现和本次工作树修改。下节保留桌面改版前的证据。
+
+- **默认页为反馈总览**。按服务端顺序显示，16–30 项分两列。状态、目标、实收值取当前反馈投影。偏离和波动用浏览器近 60 秒的有效测量显示点计算，初始电压观察线为 10 mV 和 3 mV，可分别调整或关闭。页面不会据此判定设备健康、是否锁定或是否准许输出。
+- **实验趋势**按本页接收时间保留最近 8 小时和边界分钟，可选 1、4、8 小时，点取历史分钟查看秒均值。无效读数或目标变化会中断近窗统计。切页继续记录，刷新清空，断线时段不能补录。长图显示当时目标，主图只显示当前帧。
+- **示波诊断**按生效标签联动主图、两块固定小屏、一块预览屏、测量行和订阅任务。多订阅保留选中 Worker，Ratio 显示两个标量来源。主图支持时间点和区间查询，游标近似值取自抽取后的 Web 显示点。操作见 [前端说明](../../frontend/README.md)。
+- **反馈编辑**在同一 Manager 生命周期内防止删除或批次移除后同名重建复用旧版本。合并编辑只有在 PID 确认且重读版本精确递增 1 后才继续提交目标。PID 已确认后，目标未发送、被拒绝、结果未知分别提示，锁定原表单等待显式重读。写操作不重试。没有新增后台接口、EventBus topic、持久化或输出许可路径。
+
+本轮验证均在 Windows 本机完成，测试使用临时用户目录、工作目录或纯合成输入。
+
+| 范围 | 结果与输入 |
+| --- | --- |
+| Python 离线定向 | 项目 `.venv` 运行 `python -X utf8 -m scripts.run_offline_tests --group phase2`，34 passed，29.36 s。反馈变更另做相邻节点定向检查，27 passed，5.08 s。两组覆盖有交集，各有 1 条既有 Starlette/httpx 弃用提示。 |
+| 前端 | Node 26.15.0，`npm --prefix frontend run typecheck` 通过，4.81 s。`npm --prefix frontend run test:observations` 通过 7 项，Node 测试约 0.15 s，含 10 小时合成时间裁剪、无效与单个样本、目标变化及不等距取值。 |
+| 构建 | `npm --prefix frontend run build -- --outDir <独立暂存目录>` 通过，47 模块，6.47 s。为保留原有未跟踪资源，校验暂存结果后同步到 `frontend/dist`。入口引用 `index-CxFuXYQ2.js` 和 `index-fOQTeyOr.css`，已逐文件核对。 |
+| 真实浏览器，合成测量 | 最终入口运行 `node frontend/scripts/desktop.mjs`，34 项通过，6.58 s。Edge 无头，拦截页面请求，单页 1/3/30 个任务、8 小时合成序列，1280×720、1366×768、1440×900、1920×1080，截图目录 `scope-desktop-aaD9Gm`。 |
+| 真实浏览器，回环模拟服务 | `node frontend/scripts/smoke.mjs`，628 项断言通过，约 54.59 s。Edge 无头配合项目 Python、离线守卫和 `--mock --no-rpyc`，覆盖启动只读、设备/测量/趋势/反馈/配置恢复、并发版本冲突及目标执行后回执超时。临时目录 `scope-vue-smoke-C4xQoD`。 |
+
+没有运行 Python 全量回归、连续 8 小时负载、真实 ART 采集或 DAC/RF 输出。上述结果只覆盖离线逻辑、浏览器布局和隔离的模拟服务。
+
+## 2026-12-23 第二阶段功能补齐与集成复核（工作树，离线/回环/构建/浏览器 mock）
+
+本节记录桌面改版前的第二阶段工作树。下方 2026-12-22 第一阶段记录与更早日期保留当时行为与证据。第二阶段已实现设备 test/retry 与故障提示、完整标量/Ratio/窗口/趋势/平台告警、反馈完整编辑与启动/显式配置恢复，并已完成 lead 最终集成复核：后端定向/相邻回归通过、最终构建通过、真实 Edge 浏览器隔离 mock 在项目环境与全新无 Qt 临时 venv 均 609 项断言通过；[ACTIVE_TODO](../status/ACTIVE_TODO.md) 第二阶段项已勾选。当前版本仍不是现场可替代版本，实机/性能/发布项保持未完成。
+
+- **设备命令与故障**：`scope/web.py` 新增 `POST /api/device/test`（与 apply 同 body，经 `ConfigControl` action=test；`test_passed` 不提交配置、不改变 `generation`/`config_revision`；`--mock` 返回 `mock`、ok=false）与 `POST /api/device/retry`（body 精确 `{}`，action=retry；核心用最后已生效配置，不读草稿；`--mock` 返回 `mock`、非故障上下文 `invalid`）。Vue 设备页提供 test/retry 独立回执、故障非模态区与提醒栈（同 `instance_id + incident_id` 去重、新故障再提示、状态未知不当作恢复）、人工重试/测试入口；retry 不是暂停/继续，`request_stop` 仍为单向退出。
+- **反馈 Web 接口**：`GET /api/feedback` 从 Manager 当前 worker 对象读取完整编辑数据（`worker_id`/`measurement_key`/`status`/`pid_revision`/`pid_config` 10 项/`target`）；新增 `POST /api/feedback/workers`、`PUT .../{id}/pid`、`PUT .../{id}/target`（`target:null` 显式移除、`expected_pid_revision` 执行期校验、更新后暂停待人工恢复）、`POST .../{id}/pause|resume`、`DELETE .../{id}`、`POST /api/feedback/batch`（`expected_measurement_revision` 整批原子、保留旧 worker）。全部写操作经共享 `FeedbackControl`；统一 7 字段响应（200/503 无 `outcome`，仅 504 带 `outcome:"unknown"`/`error_code:"wait_timeout"`）；`resume` 只是人工放行请求，不授予许可；Manager 的 PID/目标统一校验覆盖 add/update_pid/update_target/load_batch，旧版本拒绝且不改 worker。健康 ART 上经控制面直接新增的真实目标沿用 Manager 既有 `add_worker(require_resume=False)` 规则；启动/显式恢复与目标更新后的真实目标保持暂停。
+- **配置恢复编排**：`ScopeApplication` 新增 `settings`、`restore_config_on_start=False`、`restore_timeout_s=10.0`；`scope.main` 以 `restore_config_on_start=True` 并与 Web 共用 `SettingsStore`。启动恢复与 `POST /api/config/restore` 只恢复 `measurements` + `feedback_workers`（不应用 `device`、不打开设备、不等待帧、不写文件；启动恢复只读配置）；只有测量 `applied` 且取得实际 `status.revision` 才提交 `load_batch(expected_measurement_revision=实际 revision)`；失败/超时/取消不投递反馈、反馈失败保留原任务；新恢复或手动反馈写操作在恢复锁内取消未投递旧恢复，旧恢复不覆盖新状态；真实目标恢复保持暂停、不创建 sender。`state.restore` 只读 DTO 暴露 `restore_id/source/phase/outcome/message/measurement_revision`；不新增 EventBus topic，WS 不单独推送（仅初始/既有状态事件携带），前端在 `applying_*` 期间 250 ms 有限轮询（最多 60 次/约 15 s）。`feedback_workers` 缺失跳过并保留现有任务、显式 `[]` 提交空批次清空；`applied`/其余失败终态为 HTTP 200（ok:true/false），仅 `unknown` 含超时为 504；每阶段 `restore_timeout_s` 与 Web `action_timeout_s` 为两层。
+- **Vue 第二阶段界面**：完整 Vpp/Vmax/Vmin/Mean/Ratio 草稿与 11 字段完整快照、Mean 平台检查（百分比→比例）；窗口选择/定位/默认锁定/选中解锁拖动与数字单次提交/缩放平移恢复；固定通道色、半透明窗口/题注、读数配对；平台告警（当前匹配快照 `exceeded`、同 tag 30 秒去重、不暂停反馈、不清测量值、旧快照不提醒）；原生 Canvas 趋势（每 tag 3,600 点、≤600 点极值抽取、图例显隐、换代/改定义清理、仅内存显示）；反馈实时卡片+完整编辑/新增/编辑/暂停/人工确认 resume/移除/确认对话框；显式草稿恢复与启动恢复状态/轮询；未知不自动重试。反馈表单保留旧 Qt 输入范围提示/校验（preset ±1000、Kp/Ki/Kd ±10000、i_limit/output_limit/deadband 0–1000、DAC scale ±1000 等），非 DAC 真实链路选择 Ratio 时显示非阻断链路提示（`feedback-ratio-chain-warning` / `feedback-edit-ratio-chain-warning`）；两者仅为前端提示/校验，业务合法性仍由 Manager 裁决。
+- **测试与运行器**：新增 `tests/test_phase2_web.py`、`tests/test_phase2_restore.py` 与共享夹具 `tests/phase2_support.py`；`scripts/run_offline_tests.py` 新增 `phase2` 组；`tests/test_offline_tests.py` 更新映射断言；`frontend/scripts/smoke.mjs` 已按第二阶段流程重写并整跑通过两次（设备 test/retry/故障、完整测量/趋势/平台告警、反馈 CRUD/确认 resume、启动/显式恢复）。未改全量授权规则、未新增线程类别。
+- **文档**：同步更新 ARCHITECTURE、EVENTBUS_SPEC、FEEDBACK_SPEC、ENVIRONMENT、REGRESSION_TESTS、FEEDBACK_RPYC、ART_ACCEPTANCE、VUE_MIGRATION_PLAN、TECH_STACK、README、AGENTS 与 frontend README；第二阶段待办与实机/发布项保持未完成。
+
+**本次实际验证（2026-12-23，离线/回环/构建/浏览器 mock；未连接真实 ART/目标、未触碰 `~/.digital_scope` 或现场 logs/证据）**：工作树基线 `49f96bbcef034501890a6461e8aae810a3098fa6`（`codex/vue`），以下为实际执行的定向范围与结果，不是完整回归或实机验收：
+
+- 后端最终定向（tests-p2 在仓库根用 `.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests` 实际执行，隔离临时目录/回环/mock、无真实硬件）：`--group phase2` → **33 passed, 1 warning in 44.03 s**（进程外约 46.5 s；唯一 warning 为既有 Starlette TestClient/httpx `StarletteDeprecationWarning`）；其中 `tests/test_phase2_web.py` **17 passed, 1 warning in 19.44 s**、`tests/test_phase2_restore.py` **16 passed, 1 warning in 17.92 s**；`--group tooling` → **9 passed in 0.55 s**；相邻旧回归 `tests/test_application.py tests/test_web.py tests/test_feedback_command_worker.py tests/test_feedback_manager.py tests/test_offline_tests.py tests/e2e/test_web_flow.py` → **79 passed, 1 warning in 31.81 s**；`--group feedback --group feedback-safety` + `test_device_manager` 两个 retry/显式 mock apply 节点 → **139 passed in 3.36 s**。此前 backend-p2 实现自验另运行 `--group feedback` 93、`--group feedback-safety` 44、`test_application.py` 6、`test_feedback_rpyc_server.py` 30、`test_web.py` 35、`test_measurement_control.py` 66、`--group remote` 43 passed；并用临时脚本以默认配置验证启动恢复：16 条 measurements 生效、`w0`（真实目标 ad9910）保持 paused、设备 stopped、无用户文件写入、恢复 applied。测试过程中发现并修复 `ScopeApplication` 未定义 `_restore_timeout_s` 导致恢复 AttributeError 的缺陷（现统一 `restore_timeout_s`，Web 超时调 `expire_restore`），修复后上述测试全部通过；当前无已知后端缺陷。
+- 前端（frontend-p2 在 lead 竞态修正前构建上的验证）：`npm run typecheck` exit 0（`vue-tsc --noEmit`，8.62 s，无错误）；`npm run build` exit 0（20.52 s 总耗时，其中 vite build 4.23 s）。当时产物：`frontend/dist/index.html` 1482 B（gzip 0.99 kB）、`assets/index-C73CvNE6.js` 347394 B（gzip 109.59 kB）、`assets/index-DYAz4FIU.css` 41102 B（gzip 8.75 kB）。frontend-p2 用真实 Edge headless + Playwright-core 对当时构建与隔离 mock 后端（`--mock --no-rpyc`、临时 `USERPROFILE`/workdir、动态端口 18081、临时配置为无目标 `w0`；结束后停止并删除临时目录；console/pageerror 均为 0）执行 6 段受控浏览器验证，**共 115/115 断言通过**：check2 19/19（apply mock→simulating/读数、窗口拖动仅预览/无中途 PUT/松开恰好一次完整 11 字段快照、revision 递增、趋势未改 tag 保留/改定义重置、图例显隐）；check4 41/41（`GET /api/feedback`+state 合并、新增 w1/暂停/无目标 resume、PID-only 编辑与打开时 revision、外部先改 rev 后旧版本 submit 被拒且运行时不变、reload 后成功、target none↔DAC(127.0.0.1:1) 均确认+暂停+rev 递增、移除确认、真实目标 add 风险提示、mock 下目标 resume 被核心拒绝并显示原因、卡片保持 paused）；check5 29/29（故障 `requires_attention`/`incident_id` 注入：区域+去重告警、同 incident 不追加、新 incident 追加、dismiss 只删提醒、新帧不清故障、恢复清空；retry 请求体精确 `{}` 且 mock 如实显示未成功；范围校验错误无请求；Ratio 链路提示；显式恢复 applied、不应用 device/不改保存文件、按草稿生效并恢复 config w0；显式 `[]` 保存/回读/恢复清空 workers 且不回退）；check6 8/8（`applying_measurements`→250 ms/60 次上限有限轮询→`applied` 即停、终态后不再 GET、无耗尽提示、`restore-refresh` 只读一次）；check7 9/9（选择不改变视野/隐藏通道临时显示、平台告警 2.6 s 内同 tag 不重复、含均值/Vpp/limit/窗口/继续提示、不暂停 worker/不清读数、revision 变化且不再超限后旧告警清空）；check8 9/9（`feedback-restore-note`、Ratio 新增/编辑链路提示仅在非 DAC 真实链路、编辑范围校验、无请求/运行时不变、清理）。最终 lead 构建与复核见下。
+- 浏览器 smoke（tests-p2 在 lead 最终竞态修正前构建上的验证，命令 `node frontend/scripts/smoke.mjs`，真实 Edge + 真实 mock main 服务 `--mock --no-rpyc`、127.0.0.1 随机端口、临时 `USERPROFILE`/HOME/cwd，构建 `index-C73CvNE6.js`）：**609 项断言全部通过，exit 0**；两次整跑分别为 **87.90 s**（临时目录 `C:\Users\79262\AppData\Local\Temp\scope-vue-smoke-kv8zIR`）与 **87.43 s**（最终复跑 `scope-vue-smoke-9PNUtX`，含 `server.log`、`screenshots\` 29 张 `01-initial-restored`…`10-mobile`、临时用户配置）；16 个 section，后端日志约 355 行，无 pageerror/console error（脚本仅忽略断连/重启期间连接日志与注入的 504 日志；后端平台超限/比值分母接近 0/误差保护跳过是模拟器数据预期日志）。覆盖：启动自动恢复终态（设备 STOPPED 未自动 apply、16 条测量生效、w0 真实 AD9910 暂停/无 sender/无输出、`state.restore` startup applied）；设备 test（当前草稿 7+10、mock 不伪成功、不改代次/配置）与 retry（body 精确 `{}`、不读草稿）；故障 WS 状态注入同 incident 去重/新 incident 再提示/关闭提醒保留故障区/故障 retry `{}`；504 未知不重试；apply；通道重连/断连恢复/旧代次+旧来源+旧 revision 过滤/null 不补 0；21 条完整快照（Mean+Vpp+Vmax+Vmin+Ratio+plateau，严格 11 字段，`plateau_rel` 7%→0.07）；业务拒绝/校验失败/重复 tag/Ratio 同引用不生效；选中 vs 定位、解锁拖动预览后恰好 1 次 PUT、数字结束恰好 1 次 PUT；趋势多 tag 累积/图例显隐/改定义 tag 清理旧历史且未变 tag 保留/换代清空重建；平台告警 30 s 同 tag 去重（页面时钟 +30 s 后再提醒）、旧 revision 不提醒、反馈 worker 保持 running、读数不变；反馈真实 CRUD（w0 恢复任务暂停、新增无目标 w1、PID 编辑、外部推进 revision 后旧 `pid_revision` 冲突拒绝且不覆盖、target 改 DAC 回环 `127.0.0.1:9` 后暂停、人工 resume 确认后 HTTP 200 ok:false/仍 paused 且显示“禁止输出”原因、`target=null`、暂停/恢复、移除与确认取消、无 active 时无法新增）；配置保存/回读/未知字段/显式 `feedback_workers=[]`；重启新实例自动恢复测量+`[]` 反馈（不应用 device）；显式 restore：`[]`（空批次 applied、不应用 device、不写文件）、有效 wR 批次（先测量 v3 后反馈 running 1/1）、非法反馈窗口 0（partial：测量 v4 已生效、旧 wR 保留、无 wBad）、504 unknown 不自动重试、cancelled 不假成功；最后显式 apply 后恢复测量直接出匹配读数/趋势；390px 响应式/无障碍。过程中 smoke 失败均定位为测试脚本时序/选择器问题并修正（错误 testid `measurement-window-lock`→`waveform-window-lock`、Node 侧 waitFor 误用 `document`、Ratio 分母均值近 0 导致读数间歇无效→改用 `smoke_vmax`、趋势清理断言在新增 12 点以上后再比较点数回退），不是该轮前端构建的产品缺陷；随后 lead 独立复核另发现并修复下述反馈刷新竞态。
+- **lead 最终集成复核（2026-12-23，桌面改版前的工作树）**：独立第一次运行 smoke 在 `target=null` 后稳定复现编辑基线停留旧 `pid_revision=3`，定位为真实前端竞态：`refreshFeedbackList()` 旧请求被 watcher 新请求废弃后会提前返回，命令调用方可能用旧的 `feedbackEdit.workers` 重建编辑表单。已改为 single-flight 刷新循环：并发调用共享一个 promise，若 GET 在途又收到新请求则继续读取最新一次，所有等待者等最后数据后才 resolve，避免旧版本覆盖表单基线（`frontend/src/store.ts`）。同时修正 smoke 的事件驱动断言：平台告警注入复用页面实际最后接收的 measurement 快照，drop 窗口内同时冻结 WS state 的 `latest_fitted`（测试脚本确定性修正，不改产品读取逻辑）。最终重新构建：`npm run typecheck` 通过，`npm run build` 通过（35 modules，2.03s；`index-CnJJodbW.js` 347479 B、`index-DYAz4FIU.css` 41102 B、`index.html` 1482 B）。最终独立定向测试：`--group phase2 --group tooling tests/test_application.py tests/test_web.py tests/test_feedback_command_worker.py tests/test_feedback_manager.py tests/e2e/test_web_flow.py` → **112 passed, 1 warning in 59.14s**（墙钟 60.73s）。最终真实 Edge smoke（项目 `.venv`，`node frontend/scripts/smoke.mjs`）→ **609 项断言通过，84.45s**（临时目录 `C:\Users\79262\AppData\Local\Temp\scope-vue-smoke-tcgALP`）；既有全新无 Qt 临时 venv（检查 `PyQt6/PyQt5/PySide6/pyqtgraph/qasync` 均不可发现）以 `SCOPE_PYTHON` 运行同一最终构建/smoke → **609 项断言通过，86.16s**（临时目录 `C:\Users\79262\AppData\Local\Temp\scope-vue-smoke-GsqeCU`）。两者均 exit 0、无 pageerror/console error（仅忽略脚本约定的断连/注入日志）。由此第二阶段验收证据含真实浏览器与无 Qt 环境实际闭环；仍为隔离 mock，不是实机验收。
+- 文档：`scripts/validate_doc_governance.ps1` 通过；`git diff --check` 通过。
+
+**未执行与证据边界**：以上浏览器 smoke 为隔离 mock 后端与浏览器/WS 注入；启动恢复 `failed`/`cancelled` 与恢复轮询 60 次耗尽路径未在浏览器中注入（后端失败/损坏配置路径由 `test_phase2_restore` 覆盖，轮询逻辑在 store/组件中），不据此声明这些 UI 路径已浏览器实测。未运行 `--full`、裸 pytest/全部 tests；未连接真实 ART/AD9910/RTMQ/DAC/反馈目标（DAC 编辑仅用回环地址且未成功 resume；真实目标 resume 在 mock 下被核心拒绝）；未做性能对照、长跑或现场验收；未改依赖清单/锁文件与包版本。第二阶段已在既有全新无 Qt 临时 venv 中复跑上述 609 项浏览器 smoke；未重新安装新的 venv，第一阶段 venv 记录不当作第二阶段结果。
+
 ## 2026-12-22 第一阶段服务化与 Qt 删除（V1–V5，工作树，离线证据）
 
-本节是当前架构状态；下方 2026-12-21 及更早的日期记录保留当时行为与证据，不代表现行入口或测试清单。第一阶段 V1–V5 已完成实现、测试/依赖/文档收敛与 lead 集成复核（真实 Edge 浏览器闭环、无 Qt 全新临时 venv 可运行、最终勾选见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)）；第二阶段能力缺口仍保留在待办，第一阶段仍不是现场可替代版本。
+本节记录 2026-12-22 第一阶段状态；当前架构状态见上方 2026-12-23 节，下方 2026-12-21 及更早的日期记录保留当时行为与证据，不代表现行入口或测试清单。第一阶段 V1–V5 已完成实现、测试/依赖/文档收敛与 lead 集成复核（真实 Edge 浏览器闭环、无 Qt 全新临时 venv 可运行、最终勾选见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)）。
 
 - **独立 Python 运行时**：新增 [scope/application.py](../../scope/application.py) 的 `ScopeApplication`，统一装配 EventBus、设备/测量/反馈服务、RPyC、异步消费者/监控/指标和后台状态锁存。`start()` 不自动应用配置、不打开 ART/模拟器、不放行真实输出；设备线程以 `ConfigWorker(auto_start=False)` 运行，首次显式 apply 才启动会话。`stop()` 幂等，按依赖关闭入口、完成回执、停止线程并等待设备释放。`scope/main.py` 改为独立服务入口（`--mock/--no-rpyc/--rpyc-host/--rpyc-port/--host/--port`，仅回环，缺前端构建资源时启动前失败）；根 [main.py](../../main.py) 只转发；`scope/__init__.py` 不导入 UI/重型模块。
 - **显式 mock 与安全边界**：`--mock` 的 apply 只启动 `SimulatorDevice`，绝不构造 ART；`test`/`retry` 仍拒绝 mock 硬件访问；非 mock 首次 apply 只走受隔离替身验证的 ART 路径，失败不构造模拟器。`DeviceManager` 保留一次自动恢复、首帧确认、过期/代次/释放失败与输出许可契约；`MeasurementProcessor.state_snapshot()` 在同一把锁内返回匹配的 `MeasurementStatus` 与完整定义，`runtime.metrics` 不再要求 `ui_bridge` 字段。第一阶段不自动恢复 `feedback_workers`，无真实输出放行。
@@ -174,15 +250,15 @@ v0.9.2 新增 Ratio 规格、测量面板比值行、同帧标量相除及源 ta
 | 范围 | 当前实现 |
 | --- | --- |
 | 数据面 | `RawFrame` → `frame.raw` → `MeasurementProcessor` → `frame.fitted` → `ScopeApplication` 锁存 / WebSocket 显示投影 / 反馈 |
-| 控制面 | `config.change`、`measurement.specs.changed`、`measurement.remove`、`feedback.worker.command` 分别由 runtime/命令 worker 消费；Web 经共享 Control 提交，HTTP 等待原 completion |
-| 状态面 | `device.status` 和 `measurement.status` 约束输出；`ScopeApplication.authoritative_state()` 锁存状态/最新 fitted，`scope/web.py` 生成 `GET /api/state`/WS `state` 投影，`runtime.metrics` 由后台周期聚合发布 |
+| 控制面 | `config.change`、`measurement.specs.changed`、`measurement.remove`、`feedback.worker.command` 分别由 runtime/命令 worker 消费；Web 经共享 Control 提交（设备 apply/test/retry、测量、反馈编辑/批量、启动/显式恢复），HTTP 等待原 completion |
+| 状态面 | `device.status` 和 `measurement.status` 约束输出；`ScopeApplication.authoritative_state()` 锁存状态/最新 fitted/最新 feedback/恢复状态，`scope/web.py` 生成 `GET /api/state`/WS `state` 投影（含 `restore`；`GET /api/feedback` 由 Manager 当前 worker 读取编辑数据），`runtime.metrics` 由后台周期聚合发布 |
 | 采集 | DeviceManager 统一会话和配置版本，ART CONTINUOUS + TriggerDetector 软件触发帧化，保留 FINITE；服务启动/首次 apply 前保持 `stopped` |
-| 恢复 | 硬件失败记录日志，设备线程自动重连一次；再次失败停止恢复并锁存人工处理，无模拟回退/自动重启。恢复后真实输出需手动放行（第一阶段 Web 无放行/retry 操作） |
-| 测量 | 时间窗内 Vpp、Vmax、Vmin、Mean；两个标量的同帧 Ratio；第一阶段 Vue 编辑 Mean 并提交完整快照，Ratio/完整窗口编辑器属第二阶段 |
-| 反馈 | 共享订阅、独立单槽消费、独立 PidController、暂停仍刷新有效读数、无效输入自动暂停、误差保护、趋势自动暂停、发送失败冷却 |
+| 恢复 | 硬件失败记录日志，设备线程自动重连一次；再次失败停止恢复并锁存人工处理，无模拟回退/自动重启。Web 提供设备 test/retry、故障非模态提示/去重；启动/显式配置恢复只恢复 measurements+feedback_workers（先测量 applied 实际 revision 再反馈 load_batch；新恢复/手动反馈取消未投递旧恢复；不应用 device、不写文件）；恢复后真实输出需人工确认 resume 并由核心许可裁决，恢复的真实目标保持暂停 |
+| 测量 | 时间窗内 Vpp、Vmax、Vmin、Mean；两个标量的同帧 Ratio；Vue 第二阶段支持完整标量/Ratio/平台检查草稿、窗口选择/锁定编辑/定位、16 通道固定色、趋势与 30 秒同 tag 平台告警；显示基于权威快照过滤，前端不重算核心测量 |
+| 反馈 | 共享订阅、独立单槽消费、独立 PidController、暂停仍刷新有效读数、无效输入自动暂停、误差保护、趋势自动暂停、发送失败冷却；Web 完整编辑/CRUD 与恢复只经共享 FeedbackControl，PID/目标版本与人工 resume 许可保护保留 |
 | 目标 | AD9910、RTMQ、DAC 发送器；DAC B 通道 0–5 V，支持负增益/负 scale |
-| 界面/入口 | `scope.main` 独立 Python 服务 + Starlette HTTP/WS + Vue 3 SPA（`frontend/`）；Qt UI/依赖/专用脚本已删除；第一阶段缺口见 ACTIVE_TODO |
-| 配置 | `SettingsStore` 读写旧 `channels/device/measurements/feedback_workers` 草稿，原子保存/.bak；配置读取/保存不自动应用 |
+| 界面/入口 | `scope.main` 独立 Python 服务 + Starlette HTTP/WS + Vue 3 SPA（`frontend/`，设备/波形/完整测量/趋势/反馈/配置恢复）；Qt UI/依赖/专用脚本已删除；第二阶段已通过 lead 最终集成复核（离线/mock 浏览器），实机/发布/未关闭项见 ACTIVE_TODO |
+| 配置 | `SettingsStore` 读写旧 `channels/device/measurements/feedback_workers` 草稿，原子保存/.bak；配置读取/保存不自动应用；`scope.main` 默认启动恢复只恢复 measurements+feedback_workers（`ScopeApplication` 默认关闭，不读真实用户目录） |
 
 ## 证据边界与现存差异
 
@@ -192,8 +268,8 @@ RTMQ 的远端 `set_sideband` 接口与真实服务兼容性、DAC 设备闭环�
 
 当前实现的边界如下。
 
-- 第一阶段只有设备配置/显式应用、模拟采集波形、Mean 编辑、配置保存回读及只读状态/回执；ART 通讯测试/retry、完整测量/Ratio/窗口/趋势/平台提醒和反馈编辑/自动恢复/真实输出放行尚未迁入 Web/Vue，不能用核心保留契约推断这些界面已存在。
-- 浏览器状态/显示以 `GET /api/state`/WS 投影和原 completion 为准；超时与客户端取消只结束等待，核心命令仍可能完成，客户端须把结果视为未知并重读状态，不自动重试。TestClient/ASGI 证据不是真实浏览器或物理链路证据。
+- 第二阶段已把设备 test/retry 与故障提示、完整标量/Ratio/窗口/趋势/平台告警、反馈编辑/CRUD/人工确认恢复、启动/显式配置恢复迁入 Web/Vue；反馈表单保留旧 Qt 输入范围提示/校验，非 DAC 真实链路 Ratio 显示非阻断提示（仅前端提示/校验，业务由 Manager 裁决）；旧 Qt 比值测量 A/B 自动名称等纯展示细节未复刻（见 ACTIVE_TODO）。没有自动放行真实输出的接口；健康 ART 上经控制面直接新增的真实目标沿用核心既有 `add_worker(require_resume=False)` 规则，启动/显式恢复与目标更新后的真实目标保持暂停。
+- 浏览器状态/显示以 `GET /api/state`/WS 投影、`GET /api/feedback` 和原 completion 为准；超时与客户端取消只结束等待，核心命令仍可能完成，客户端须把结果视为未知并重读状态，不自动重试。TestClient/ASGI 与浏览器隔离 mock 证据都不是物理链路或实机验收证据；第二阶段浏览器 smoke 已在隔离 mock 上整跑通过，并在既有全新无 Qt 临时 venv 中复跑通过（见本节“未执行与证据边界”）。
 - 应用回执确认驱动已启动采集。切换会中断采集，没有帧边界原子切换、硬件参数读回或首帧有效性保证。通讯测试单独等待新帧。
 - 连续软件触发等待期间可能仍有采样块。有限模式等待外部触发时，正常返回的 DONE 等待无法区分未触发与硬件丢失触发。驱动原生调用若长期不返回，退出只能有界等待。
 - 测量命令按完整快照投递，中间快照可能被替代。结果广播与最新状态的队列均有界。逐请求终态只在进程内有效，不提供崩溃重放。

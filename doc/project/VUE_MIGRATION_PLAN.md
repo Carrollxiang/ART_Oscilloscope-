@@ -5,18 +5,18 @@ scope: ui.vue-migration
 authority: supporting
 owner: ART Oscilloscope maintainers
 last_verified: "2026-12-23"
-applies_to: codex/vue first-stage implementation (V1–V5 implemented and integration-verified) and stage 2/3 scope; Qt removed
+applies_to: codex/vue second-stage working tree (V1–V5 integration-verified; stage 2 implemented, pending lead final review) and stage 3 scope; Qt removed
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
 
 # Vue 替换 Qt 与 Python 服务化方案
 
-本文是迁移范围、接口/安全约束与阶段验收依据：最终产品只使用 Vue 前端与独立 Python 后端，Qt 退出运行与依赖体系。**2026-12-22 状态**：第一阶段 V1–V5 已实现并通过集成复核（唯一 `ScopeApplication`、`SettingsStore`、Starlette HTTP/WS、`frontend/` Vue 构建、Qt/依赖/脚本/文档删除与测试迁移；真实 Edge 浏览器 mock 闭环与全新无 Qt 临时 venv 闭环均通过，见 [NOW](../current/NOW.md)）。第二阶段能力尚未开始，第一阶段仍不是现场可替代版本。现状与本次证据只以 [NOW](../current/NOW.md) 为准，未完成项统一在 [ACTIVE_TODO](../status/ACTIVE_TODO.md) 维护；下文“必须/不得”是迁移约束，不代表第二阶段已实现。
+本文是迁移范围、接口/安全约束与阶段验收依据：最终产品只使用 Vue 前端与独立 Python 后端，Qt 退出运行与依赖体系。**2026-12-23 状态**：第一阶段 V1–V5 已实现并通过集成复核（唯一 `ScopeApplication`、`SettingsStore`、Starlette HTTP/WS、`frontend/` Vue 构建、Qt/依赖/脚本/文档删除与测试迁移；证据见 [NOW](../current/NOW.md)）。第二阶段已按本文范围实现并通过 lead 最终集成复核：设备 test/retry 与故障提示、完整标量/Ratio/窗口/趋势/平台告警、完整反馈编辑与启动/显式配置恢复（离线/mock 浏览器证据；不含实机验收）；第三阶段实机验收、性能对照与发布收敛尚未全部完成，仍不是现场可替代版本。现状与本次证据只以 [NOW](../current/NOW.md) 为准，未完成/未关闭项统一在 [ACTIVE_TODO](../status/ACTIVE_TODO.md) 维护；下文“必须/不得”是迁移约束。
 
 ## 分支与基线
 
-实施分支为 `codex/vue`，从本地 `master@c6eabe117fe05bfa8923c659c46b11bd5f5d20e7` 创建。2026-12-21 分支先保存迁移规划；2026-12-22 第一阶段（V1–V5）实现并通过集成复核，第二阶段能力仍未开始；本次证据为离线/TestClient/构建、真实 Edge 浏览器隔离 mock 闭环与全新无 Qt venv 闭环，没有刷新原有实机证据。原 Qt 实现由 Git 基线保留作为版本回退；原始日志与未决硬件事项按既有治理保留。
+实施分支为 `codex/vue`，从本地 `master@c6eabe117fe05bfa8923c659c46b11bd5f5d20e7` 创建。2026-12-21 分支先保存迁移规划；2026-12-22 第一阶段（V1–V5）实现并通过集成复核；2026-12-23 第二阶段实现落地并通过 lead 集成复核（离线/mock 浏览器；未做现场实机验收）。证据为离线/TestClient/构建、真实 Edge 浏览器隔离 mock 闭环与全新无 Qt 临时 venv 闭环，没有刷新原有实机证据。原 Qt 实现由 Git 基线保留作为版本回退；原始日志与未决硬件事项按既有治理保留。
 
 ## 最终目标与迁移策略
 
@@ -54,7 +54,7 @@ HTTP 处理具体能力，如应用设备配置、提交测量定义、更新反
 | 阶段 | 交付内容 | 独立完成标准 |
 | --- | --- | --- |
 | 1 后端切换与核心闭环 | 独立 Python 服务；移除 Qt 运行依赖；Vue 完成设备配置/模拟采集、波形、Mean 编辑、配置保存回读（V1–V5 已实现并通过集成复核） | 不安装 Qt 也能启动并从浏览器完成配置→采集→测量→编辑→保存→重启回读；故障/未知状态明确；无真实输出 |
-| 2 现有功能迁移完成 | ART 配置与通讯测试、完整测量与波形窗口、Ratio、趋势、平台告警、全部已有反馈编辑和操作 | 对照能力清单完成用户流程；故障恢复、版本撤销、人工放行均有行为验证；替身测试走真实核心 |
+| 2 现有功能迁移完成 | ART 配置与通讯测试、完整测量与波形窗口、Ratio、趋势、平台告警、全部已有反馈编辑和操作（2026-12-23 已实现并通过 lead 离线集成复核；实机验收属第三阶段） | 对照能力清单完成用户流程；故障恢复、版本撤销、人工放行均有行为验证；替身测试走真实核心 |
 | 3 实机验收与发布收敛 | 获准 ART/反馈实机验收、性能对照、启动交付、依赖/测试/文档最终清理 | 关键能力及输出保护验收通过；部署不含 Qt；未决实机事项保留，不以离线结果代替实机证据 |
 
 ### 工期校准方式
@@ -137,7 +137,7 @@ ConfigWorker、DeviceManager、MeasurementProcessor、PidController、反馈管�
 | V4 Vue 核心闭环 | V3 | 设备表单、波形、测量列表/Mean 时间窗、配置保存回读、请求结果与连接提示 | 从浏览器走完第一阶段六步；读数与独立输入算例一致；刷新后从后端恢复状态 |
 | V5 Qt 删除与无 Qt 环境验证 | V1–V4 | 删除 scope/ui、Qt 入口、依赖和专用脚本；替换/迁移有效测试；调整离线运行器与相关文档 | 不安装 Qt 的环境实际启动、采集、编辑、保存回读和退出；没有跳过安全断言来获得通过 |
 
-V1–V5 已在工作树落地并通过集成复核：V5 删除 `scope/ui/**`、Qt 入口/依赖/专用脚本与绑定实现的测试，迁移测试/依赖/文档并同步 `uv.lock`；真实 Edge 浏览器隔离 mock 闭环与全新无 Qt 临时 venv 闭环均通过，[ACTIVE_TODO](../status/ACTIVE_TODO.md) 已勾选第一阶段，证据见 [NOW](../current/NOW.md)。第二阶段尚未补齐的缺口仍保留在待办，不能把第一阶段部署到真实闭环现场。
+V1–V5 已在工作树落地并通过集成复核：V5 删除 `scope/ui/**`、Qt 入口/依赖/专用脚本与绑定实现的测试，迁移测试/依赖/文档并同步 `uv.lock`；真实 Edge 浏览器隔离 mock 闭环与全新无 Qt 临时 venv 闭环均通过。第二阶段功能已实现并通过 lead 最终集成复核（定向测试、最终构建、项目环境与无 Qt 临时 venv 的隔离 mock 浏览器流；[ACTIVE_TODO](../status/ACTIVE_TODO.md) 已勾选第二阶段），证据见 [NOW](../current/NOW.md)。第三阶段（实机验收、性能对照、发布收敛）与未关闭项仍保留在待办，不能把 mock/离线结果当成现场验收。
 
 ### 应用运行时的完整语义
 
@@ -147,7 +147,7 @@ application 负责装配和协调，不是通用服务容器。对外只暴露�
 
 退出顺序约束：阻止新命令 → 请求设备停止并撤销许可 → 结束/明确中止在途命令与后台任务 → 完成设备线程清理 → 退出进程。具体 join、异步任务取消和 sender 清理按原依赖关系安排，不能先停止执行其清理所需的 loop。浏览器断连只释放自身传输资源，不触发全局退出。
 
-保留现有日志路径、硬件 journal、平台诊断日志和 RPyC 服务的事实语义；去 Qt 后不得顺手移除。第一阶段真实反馈恢复不可用时，应明确报告未恢复，配置中的反馈段仍完整保留。第一阶段不做模拟连接伪装成真实目标可用的探测。
+保留现有日志路径、硬件 journal、平台诊断日志和 RPyC 服务的事实语义；去 Qt 后不得顺手移除。第二阶段启动/显式恢复按测量回执后再投递反馈；配置中的反馈段完整保留，恢复失败如实报告且保留原任务；恢复的真实目标保持暂停、不探测、不创建发送器，需本地操作员手动放行。不做模拟连接伪装成真实目标可用的探测。
 
 ### 第一阶段 HTTP 契约（已实现）
 
@@ -168,11 +168,30 @@ HTTP 使用异步等待原 concurrent Future，不在事件循环调用阻塞 re
 
 单操作员使用；多个页面不建立控制权租约。测量完整快照按现有顺序生效，不宣称缓存 revision 提供原子防覆盖。若后续明确要求拒绝旧草稿，修改共享 Control/Worker 的应用边界统一实现，不能只在 HTTP 层比较缓存。
 
+### 第二阶段 HTTP 契约（已实现于 2026-12-23 工作树）
+
+以下路由在 `scope/web.py` 实现，沿用第一阶段的鉴权、严格 JSON/大小限制、异步等待原 completion 与未知结果语义；返回字段以代码与 [EventBus 规范](../specs/EVENTBUS_SPEC.md) / [反馈规范](../specs/FEEDBACK_SPEC.md) 为准。
+
+| 路由 | 输入与输出 | 权威执行路径 |
+| --- | --- | --- |
+| `POST /api/device/test` | 与 apply 相同的 7+10 字段；返回同形设备结果 DTO | `ConfigControl` → `ConfigWorker` action=test；测试通过不提交配置、不改变代次/`config_revision`；mock 返回 `mock`、ok=false |
+| `POST /api/device/retry` | body 精确 `{}`；返回同形设备结果 DTO | `ConfigControl` action=retry；核心仅在故障/可恢复上下文接收，使用最后已生效配置，不读草稿；mock 返回 `mock`、非故障上下文 `invalid` |
+| `GET /api/feedback` | `{ok, workers:[{worker_id, measurement_key, status, pid_revision, pid_config, target}], running_count, total_count}` | `ScopeApplication.feedback_workers()` → Manager 当前 worker 对象；不靠旧状态或草稿 |
+| `POST /api/feedback/workers` | 精确 `{worker_id, measurement_key, pid_config, target}` | `FeedbackControl` action=add；PID/目标/重复 ID 由 Manager 权威校验 |
+| `PUT /api/feedback/workers/{id}/pid` | 精确 `{pid_config, expected_pid_revision}` | action=update_pid；旧版本/非法值拒绝且不改 worker |
+| `PUT /api/feedback/workers/{id}/target` | 精确 `{target: null\|目标对象, expected_pid_revision}` | action=update_target；`null` 显式移除目标；成功后 worker 暂停等待人工恢复 |
+| `POST /api/feedback/workers/{id}/pause`、`/resume` | body `{}` | action=pause/resume；resume 只是人工放行请求，回执不授予许可 |
+| `DELETE /api/feedback/workers/{id}` | 无 body | action=remove |
+| `POST /api/feedback/batch` | 精确 `{configs, expected_measurement_revision}` | action=load_batch；整批原子校验、保留旧 worker、执行时校验实际 revision |
+| `POST /api/config/restore` | 精确 `{config, restore_feedback}`；返回恢复结果 DTO | `ScopeApplication.start_restore`：先完整测量快照，applied 且取得实际 revision 后才 `load_batch(expected_measurement_revision)`；不应用 device |
+
+反馈命令响应为 `{ok, action, worker_id, request_id, change_id, error_code, message}`（7 字段；仅 504 另有 `outcome:"unknown"`、`error_code:"wait_timeout"`）；业务拒绝 HTTP 200 `ok:false`，`queue_full`/`service_stopping` 503。`POST /api/config/restore` 的 `applied` 为 HTTP 200 `ok:true`，`cancelled`/`measurement_*`/`feedback_failed` 等失败终态为 HTTP 200 `ok:false`，仅 `unknown`（含超时）为 HTTP 504 + `error_code:"wait_timeout"`。`ScopeApplication(..., settings=None, restore_config_on_start=False, restore_timeout_s=10.0)` 默认不读取真实 `~/.digital_scope`；`scope.main` 默认 `restore_config_on_start=True` 并与 Web 共用 `SettingsStore`；每阶段 `restore_timeout_s` 与 Web `action_timeout_s` 为两层。`GET /api/state` 与 WS `state` 增加 `restore` 只读 DTO，`phase` 含 `applying_measurements`/`applying_feedback` 等；WS 不单独推送恢复阶段变化，前端在 `applying_*` 期间有限轮询。恢复编排不新增 EventBus topic、不写配置文件（启动恢复只读配置）。
+
 ### 第二阶段接口增加范围
 
-现有 device 命令只接受 apply、test、retry。第二阶段增加明确的通讯测试和人工 retry 路由；retry 使用最后生效配置，不读页面草稿。当前 request_stop/ConfigWorker.stop 为单向退出，不能包装成可恢复的暂停/继续按钮；如需要该能力，须另外定义 DeviceManager 的动作与状态契约，再经 ConfigControl 实现。
+现有 device 命令只接受 apply、test、retry。第二阶段已增加明确的通讯测试和人工 retry 路由；retry 使用最后生效配置，不读页面草稿。request_stop/ConfigWorker.stop 仍为单向退出，没有包装成可恢复的暂停/继续按钮。
 
-反馈增加任务列表/完整编辑数据读取以及已有 create、PID/target 更新、pause、resume、remove、整批恢复的具体接口，全部经 FeedbackControl。保留 expected_pid_revision 和 expected_measurement_revision 等已有约束。不得把“resume 请求成功”解释为绕过健康与人工放行要求。
+反馈已增加任务列表/完整编辑数据读取以及 create、PID/target 更新、pause、resume、remove、整批恢复的具体接口，全部经 FeedbackControl。保留 expected_pid_revision 和 expected_measurement_revision 等约束；update_target 的 `target=null` 显式移除目标，更新后 worker 暂停等待人工恢复。不得把“resume 请求成功”解释为绕过健康与人工放行要求。
 
 ### 数据流与资源上限
 
@@ -189,7 +208,7 @@ HTTP 使用异步等待原 concurrent Future，不在事件循环调用阻塞 re
 
 继续读取现有 channels/device/measurements/feedback_workers 格式。用户文件存在优先读取，用户文件缺失才使用项目默认；反馈缺省段与显式空列表按既有语义区别处理。浏览器不能上传任意本机路径读写，第一阶段保存固定用户配置位置。文件系统对话框改为页面操作，不做 Qt 对话框兼容。
 
-文件读取先产生草稿；应用采集需要独立明确操作。测量批量安装成功后，反馈恢复才可以按实际 revision 投递；失败保留原任务，新加载或新的手动反馈操作应取消未投递的旧恢复。第一阶段不执行反馈恢复，第二阶段补齐此顺序和取消契约。导入旧配置不得丢弃暂未编辑的字段，显式清空才删除。
+文件读取先产生草稿；应用采集需要独立明确操作。第二阶段启动恢复（`scope.main` 默认开启，`ScopeApplication` 默认关闭）与显式 `POST /api/config/restore` 只恢复 `measurements` 与 `feedback_workers`，不应用 device、不等待帧：完整测量快照 applied 且取得实际 revision 后才按该 revision 投递 `load_batch(expected_measurement_revision)`；测量失败/超时/取消不投递旧批次，反馈失败保留原任务，新恢复或手动反馈操作取消未投递的旧恢复；恢复的真实目标保持暂停、不创建 sender，需人工放行。导入旧配置不得丢弃暂未编辑的字段，显式清空才删除。
 
 配置写入应避免中断造成半文件，并保留可追溯的旧格式原文件；用写入失败/损坏回读的行为验证保障，不以数据库或通用事务层替代。既有 ART 验收工具及报告格式不随前端变更任意改写；硬件日志与原始验收证据不搬成浏览器 localStorage。
 
@@ -242,4 +261,4 @@ Qt 控件交互测试随控件删除；其中承载的测量删除、配置恢�
 
 最终验收要求：安装与运行无 Qt；唯一服务入口和唯一后台装配；没有 Qt UI、UIBridge、Qt 专用脚本与运行依赖；原有效能力在 Vue/后端有明确去向；文档只描述新架构，历史实现由 Git 和归档追溯。现场切换前确认资源已安全释放；回退到旧版本也不得跳过未决占用确认。
 
-V1–V5 实施已同步更新 ARCHITECTURE、EVENTBUS/反馈规范中的现行描述、回归职责、环境/验收指南、AGENTS 与 NOW；历史 Qt 记录由 Git/归档保留。第二、三阶段继续按本文更新对应规范与验收证据，未完成项不写成现状。
+V1–V5 实施已同步更新 ARCHITECTURE、EVENTBUS/反馈规范中的现行描述、回归职责、环境/验收指南、AGENTS 与 NOW；历史 Qt 记录由 Git/归档保留。第二阶段实现已同步更新 ARCHITECTURE、EVENTBUS/反馈规范、回归职责、环境/验收指南、AGENTS、NOW 与前端 README，并通过 lead 最终复核、勾选第二阶段待办；第三阶段继续按本文更新对应规范与验收证据，未完成项不写成现状。
