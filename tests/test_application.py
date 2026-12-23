@@ -364,3 +364,136 @@ def test_cli_defaults_accepts_loopback_and_rejects_non_loopback():
     # 非回环参数在启动任何后台资源前由入口明确拒绝。
     assert entry.main(["--host", "0.0.0.0"]) == 2
     assert not runtime_threads()
+
+
+@pytest.fixture
+def isolated_entry(tmp_path, monkeypatch):
+    """隔离普通配置和演示临时目录。任一入口尝试构造硬件或发送器都应失败。"""
+    from scope import main as entry
+    from scope.config.settings import ConfigManager
+
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    monkeypatch.setattr(ConfigManager, "_default_dir", tmp_path / "home")
+    monkeypatch.setattr(ConfigManager, "_project_default_path", tmp_path / "default.json")
+    monkeypatch.setattr("scope.web.DEFAULT_STATIC_DIR", tmp_path)
+    (tmp_path / "index.html").write_text("<html></html>", encoding="utf-8")
+    user = Path(ConfigManager.default_filepath())
+    user.parent.mkdir()
+    original = b'{"measurements":[{"tag":"original","channel":0}],"feedback_workers":[]}'
+    user.write_bytes(original)
+    art = Mock(side_effect=AssertionError("模拟入口不得构造 ART"))
+    sender = Mock(side_effect=AssertionError("无目标演示不得构造 sender"))
+    monkeypatch.setattr("scope.hardware.device_manager.ArtDevice", art)
+    monkeypatch.setattr(FeedbackWorker, "_create_sender", sender)
+    yield entry
+    art.assert_not_called()
+    sender.assert_not_called()
+    assert user.read_bytes() == original
+    assert not list(tmp_path.glob("scope-demo-30-*"))
+    assert not runtime_threads()
+
+
+def test_cli_mock_demo_runs_all_workers_and_isolates_drafts(isolated_entry, monkeypatch):
+    """打开演示即有真实模拟帧和 30 路 PID 进度。网页保存的草稿不能污染普通配置。"""
+    from starlette.testclient import TestClient
+
+    def visit_demo(web_app, **kwargs):
+        with TestClient(web_app, base_url="http://127.0.0.1") as client:
+            def state():
+                return client.get("/api/state").json()
+
+            initial = state()
+            assert initial["mock"] and initial["device"]["state"] == "simulating"
+            assert not initial["device"]["output_allowed"]
+            assert initial["restore"]["phase"] == "applied"
+            assert initial["history"]["reason"] == "mock"
+            assert "feedback-rpyc" not in runtime_threads()
+            first = initial["feedback"]
+            assert first["running_count"] == first["total_count"] == 30
+            counts = {w["worker_id"]: w["frames_processed"] for w in first["workers"]}
+            assert set(counts) == {f"w{i}" for i in range(30)}
+
+            def all_progressed():
+                workers = state()["feedback"]["workers"]
+                return len(workers) == 30 and all(
+                    w["frames_processed"] >= counts[w["worker_id"]] + 2 for w in workers
+                )
+
+            wait_until(all_progressed, message="全部 30 路反馈从模拟帧连续计算")
+            live = state()
+            rows = live["feedback"]["workers"]
+            assert all(w["status"] == "running" and math.isfinite(w["last_value"]) for w in rows)
+            tags = {w["measurement_key"] for w in rows}
+            assert len(tags) == 30 and tags == set(live["latest_fitted"]["measurements"])
+            assert sum(s["feature"] == "Ratio" for s in live["measurement"]["specs"]) == 2
+            edits = client.get("/api/feedback").json()["workers"]
+            assert len(edits) == 30 and all(w["target"] is None for w in edits)
+
+            # 保存走与启动恢复共用的临时 SettingsStore，普通用户文件必须保持原样。
+            client.get("/")
+            draft = client.get("/api/config").json()["config"]
+            assert len(draft["feedback_workers"]) == len(draft["measurements"]) == 30
+            draft["measurements"][0]["name"] = "仅本次演示"
+            saved = client.put("/api/config", json={"config": draft},
+                               headers={"X-Scope-Token": client.cookies["scope_session"]})
+            assert saved.json()["ok"]
+            assert client.get("/api/config").json()["config"]["measurements"][0]["name"] == "仅本次演示"
+
+    serve = Mock(side_effect=visit_demo)
+    monkeypatch.setattr("uvicorn.run", serve)
+    assert isolated_entry.main(["--mock", "--demo-30", "--port", "0"]) == 0
+    serve.assert_called_once()
+
+
+def test_cli_mock_without_demo_restores_user_config_and_waits_for_apply(isolated_entry, monkeypatch):
+    """单独 --mock 仍读用户的测量和显式空反馈列表，绝不因演示自动开始采集。"""
+    from starlette.testclient import TestClient
+
+    def visit(web_app, **kwargs):
+        with TestClient(web_app, base_url="http://127.0.0.1") as client:
+            wait_until(lambda: client.get("/api/state").json()["restore"]["phase"] == "applied")
+            state = client.get("/api/state").json()
+            assert state["device"]["state"] == "stopped" and state["latest_fitted"] is None
+            assert [s["tag"] for s in state["measurement"]["specs"]] == ["original"]
+            assert client.get("/api/feedback").json()["workers"] == []
+
+    serve = Mock(side_effect=visit)
+    monkeypatch.setattr("uvicorn.run", serve)
+    assert isolated_entry.main(["--mock", "--no-rpyc", "--port", "0"]) == 0
+    serve.assert_called_once()
+
+
+def test_demo_requires_mock_and_stops_before_apply_on_failed_restore(isolated_entry, monkeypatch, caplog):
+    """缺少 --mock 在解析时拒绝。演示任务批次冲突时不能开始采集或对外提供服务。"""
+    from scope.config.settings import SettingsStore
+
+    serve = Mock()
+    simulator = Mock(side_effect=AssertionError("恢复失败不得打开模拟器"))
+    monkeypatch.setattr("uvicorn.run", serve)
+    monkeypatch.setattr("scope.hardware.simulator.SimulatorDevice.open", simulator)
+    assert isolated_entry.main(["--demo-30", "--port", "0"]) == 2
+    load = SettingsStore.load
+
+    def conflicting_tasks(store):
+        data = load(store)
+        tasks = data["config"]["feedback_workers"]
+        tasks[1]["worker_id"] = tasks[0]["worker_id"]
+        return data
+
+    monkeypatch.setattr(SettingsStore, "load", conflicting_tasks)
+    assert isolated_entry.main(["--mock", "--demo-30", "--port", "0"]) == 1
+    assert "反馈任务编号重复" in caplog.text
+    simulator.assert_not_called()
+    serve.assert_not_called()
+
+
+def test_demo_rejected_simulator_apply_does_not_serve(isolated_entry, monkeypatch, caplog):
+    """已恢复任务但模拟器启动失败时，以实际 apply 回执为准，退出并清理资源。"""
+    serve = Mock()
+    start = Mock(side_effect=RuntimeError("模拟器测试故障"))
+    monkeypatch.setattr("uvicorn.run", serve)
+    monkeypatch.setattr("scope.hardware.simulator.SimulatorDevice.start_acquisition", start)
+    assert isolated_entry.main(["--mock", "--demo-30", "--port", "0"]) == 1
+    assert "演示模拟采集启动失败" in caplog.text
+    start.assert_called_once()
+    serve.assert_not_called()

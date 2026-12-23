@@ -14,13 +14,13 @@ import math
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future, InvalidStateError
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from scope.config.settings import ConfigError, SettingsStore
-from scope.hardware import DeviceManager
+from scope.hardware import DeviceManager, SimulatorDevice
 from scope.history.config import coerce_history_config
 from scope.history.recorder import HistoryRecorder, disabled_history_status
 from scope.io.feedback_command import FeedbackCommand, command_result_dto
@@ -196,6 +196,7 @@ class ScopeApplication:
         self,
         *,
         mock: bool = False,
+        simulator_factory: Callable[[], SimulatorDevice] | None = None,
         rpyc_enabled: bool = True,
         rpyc_host: str = DEFAULT_RPYC_HOST,
         rpyc_port: int = DEFAULT_RPYC_PORT,
@@ -267,7 +268,8 @@ class ScopeApplication:
 
         # 设备生命周期仍由 DeviceManager 独占。auto_start=False：启动服务不打开设备。
         self.device_manager = DeviceManager(
-            self.event_bus, mock=self.mock, diagnostic_path=diagnostic_path,
+            self.event_bus, mock=self.mock, simulator_factory=simulator_factory,
+            diagnostic_path=diagnostic_path,
         )
         self._config_worker = ConfigWorker(
             self.event_bus, self.device_manager, auto_start=False,

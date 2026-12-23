@@ -56,8 +56,9 @@ class SimulatorDevice(AcquisitionDevice):
         # 数据会自动通过 callback 推送
     """
 
-    def __init__(self):
+    def __init__(self, *, amplitude_variation: float = 0.05):
         super().__init__()
+        self._amplitude_variation = amplitude_variation  # 逐帧幅度调制深度，默认 ±5%
         self._info = DeviceInfo(
             vendor_id=0xFFFF,
             product_id=0x0001,
@@ -192,7 +193,7 @@ class SimulatorDevice(AcquisitionDevice):
             # 每帧使用略微不同的参数
             phase_offset = frame_idx * np.pi / 5  # 相位偏移
             freq_factor = 1.0 + 0.02 * frame_idx   # 频率因子
-            amp_factor = 1.0 + 0.05 * np.sin(frame_idx * 0.6)  # 幅度因子
+            amp_factor = 1.0 + self._amplitude_variation * np.sin(frame_idx * 0.6)
 
             for ch_idx in range(n_ch):
                 sig = self._signals[ch_idx]
