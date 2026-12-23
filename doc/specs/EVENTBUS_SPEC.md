@@ -5,7 +5,7 @@ scope: runtime.eventbus-contract
 authority: canonical
 owner: ART Oscilloscope maintainers
 last_verified: "2026-12-23"
-applies_to: codex/vue second-stage working tree; ScopeApplication + Starlette Web + Vue, Qt removed; device test/retry, feedback Web editing and config restore added
+applies_to: codex/vue working tree; ScopeApplication + Starlette Web + Vue, Qt removed; device test/retry, feedback Web editing, config restore and local measurement history recorder consumer added
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
@@ -14,7 +14,16 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 以 [ScopeApplication 和验收工具共用的 topic 注册](../../scope/runtime/topics.py) 和 [EventBus 实现](../../scope/runtime/event_bus.py) 核对。架构约束见 [AGENTS](../../AGENTS.md)，线程分工见 [架构](../project/ARCHITECTURE.md)。
 
-本次核对覆盖 `codex/vue` 第二阶段的设备 test/retry、Web 反馈编辑与配置恢复编排；topic 集合和队列契约未变，Qt 消费端由 `ScopeApplication` 锁存与 `scope/web.py` 投影接替。证据范围与结果见 [NOW](../current/NOW.md)，不包含实机验收。
+本次核对覆盖 `codex/vue` 的设备 test/retry、Web 反馈编辑、配置恢复编排与首版本地测量历史记录器；topic 集合未增加，记录器只作为现有 topic 的额外订阅者使用独立容量。行为契约见 [历史记录规范](HISTORY_SPEC.md)，证据范围与结果见 [NOW](../current/NOW.md)，不包含实机验收。
+
+## 长期测量记录消费者
+
+历史记录器（`scope/history/`，由 `ScopeApplication` 管理 `HistoryRecorder`）只消费既有 topic：`frame.fitted`、`measurement.status`、`feedback.status`、`device.status`。它不是新的 topic，不参与测量计算、设备健康判断或反馈许可；记录失败只体现在 `GET /api/state.history` 与日志。
+
+- `EventBus.subscribe(topic, *, on_publish=None, maxsize=None)` 支持可选的单订阅者容量覆盖。记录器使用独立容量（`frame.fitted` 1024，`measurement.status`/`feedback.status`/`device.status` 各 64；测试可注入更小值），其他订阅者继续使用 topic 注册的默认容量；该覆盖只作用于该订阅队列，不修改 topic 注册或既有订阅者。
+- 记录器通过既有 `on_publish` 捕获 `measurement.status`/`feedback.status`/`device.status` 的实际发布单调时刻，与 `frame.fitted.acquired_at` 同基准（`time.perf_counter`）交错处理；明显不同基准（>300 s）时回退观测时刻。`MeasurementStatus` 另带 `timestamp: float = time.perf_counter`（`compare=False`，与 `specs` 同为加性字段）供该排序；无发布时刻的手工状态仍按状态优先处理，旧 revision 帧不会被误套新定义。
+- 记录器订阅使用丢弃回调统计 `queue_drop` 缺口，回调只做有界内存统计，不执行 I/O。队列满时仍按 topic 的 `drop_oldest` 策略淘汰旧项；`measurement.status` 被合并导致事件内定义无法匹配时记录 `unknown_definition` 并跳过该帧，不按最新定义猜测旧帧。
+- 记录器不新增控制 topic，也不发布任何 topic；它不向测量/反馈/设备链路写回状态。
 
 ## 平台诊断载荷
 
@@ -31,19 +40,21 @@ maxsize 是每个订阅队列的容量，不是全 topic 共用容量。
 | Topic | Payload | maxsize | 策略 | 生产者 → 消费者 |
 | --- | --- | --- | --- | --- |
 | `frame.raw` | RawFrame | 2 | drop_oldest | DeviceManager → MeasurementProcessor、每连接 WebSocket 波形投影、临时通讯测试订阅 |
-| `frame.fitted` | FittedSnapshot | 2 | drop_oldest | MeasurementProcessor → ScopeApplication 状态锁存、WebSocket 测量投影、FeedbackManager |
+| `frame.fitted` | FittedSnapshot | 2 | drop_oldest | MeasurementProcessor → ScopeApplication 状态锁存、WebSocket 测量投影、FeedbackManager、历史记录器（独立容量覆盖） |
 | `config.change` | ConfigChange | 8 | block | Web 设备接口（apply/test/retry）、验收工具和通讯测试 → ConfigControl → ConfigWorker |
 | `config.result` | ConfigResult | 32 | drop_oldest | ConfigControl / ConfigWorker → 事件观察者（Web 以原请求 completion 为准） |
 | `measurement.specs.changed` | MeasurementSpecsChanged | 4 | drop_oldest | MeasurementControl → MeasurementConfigWorker，编辑或整体替换 |
 | `measurement.remove` | MeasurementSpecsChanged | 8 | drop_oldest | MeasurementControl → MeasurementConfigWorker，单行删除后的完整快照 |
 | `measurement.result` | MeasurementResult | 32 | drop_oldest | MeasurementControl → 事件观察者（Web 以原请求 completion 为准） |
-| `measurement.status` | MeasurementStatus | 1 | drop_oldest | MeasurementProcessor → ScopeApplication/Web state、FeedbackManager 和写前检查 |
+| `measurement.status` | MeasurementStatus | 1 | drop_oldest | MeasurementProcessor → ScopeApplication/Web state、FeedbackManager、历史记录器（独立容量覆盖）和写前检查 |
 | `feedback.worker.command` | FeedbackCommand | 32 | block | RPyC / Web 反馈操作与配置恢复 / 共享控制入口 → FeedbackControl → FeedbackCommandWorker |
-| `feedback.status` | FeedbackStatusSnapshot | 2 | drop_oldest | FeedbackManager → ScopeApplication 锁存 → Web state / `GET /api/feedback` / RPyC 查询 |
-| `device.status` | DeviceStatus | 1 | drop_oldest | DeviceManager → ScopeApplication/Web state、FeedbackManager 和 worker 写前检查 |
+| `feedback.status` | FeedbackStatusSnapshot | 2 | drop_oldest | FeedbackManager → ScopeApplication 锁存 → Web state / `GET /api/feedback` / RPyC 查询、历史记录器（独立容量覆盖） |
+| `device.status` | DeviceStatus | 1 | drop_oldest | DeviceManager → ScopeApplication/Web state、FeedbackManager、历史记录器（独立容量覆盖）和 worker 写前检查 |
 | `runtime.metrics` | RuntimeMetricsSnapshot | 2 | drop_oldest | ScopeApplication 周期任务 → 诊断消费者（如 scripts/mem_profiler.py） |
 
 `device.status` 使用不可变的 [DeviceStatus](../../scope/runtime/device_status.py)，由 DeviceManager 发布。字段包括 `generation`、`source`、`state`、`message`、`config_revision`、`active` 和 `silence_timeout_s`。状态转换规则见 [设备状态机](../project/ARCHITECTURE.md#状态机和会话)。
+
+表中 maxsize 是 topic 的默认注册容量；历史记录器的容量覆盖只作用于自己的订阅队列（见上文“长期测量记录消费者”），其他订阅者不受影响，也不表示 topic 容量被提高了。
 
 - 每次状态转换递增 `generation`。只有正代次、`source=art` 且 `state=healthy` 才具备真实输出的设备条件。FeedbackManager 通过自己订阅队列的 `snapshot()` 读取最新状态，不出队。中间状态被覆盖也会因代次改变撤销旧许可。
 - `config_revision` 从 0 开始，仅成功应用新配置才递增。`active` 在健康、模拟、断流或恢复中提供已启动配置的只读摘要，包括设备名、通道、采样率、每帧点数、模式及适用的 ART 触发和读取参数。其他状态为 `None`。应用失败后请同时核对来源和状态。
@@ -58,7 +69,7 @@ maxsize 是每个订阅队列的容量，不是全 topic 共用容量。
 ## API 与背压
 
 - `register_topic(topic, maxsize, on_drop)` 幂等；重复注册保留首次配置。
-- `subscribe(topic, *, on_publish=None)` 返回独立 BoundedQueue；未注册 topic 抛 KeyError。`unsubscribe(topic, queue)` 幂等移除订阅；topic 注册保留。
+- `subscribe(topic, *, on_publish=None, maxsize=None)` 返回独立 BoundedQueue；未注册 topic 抛 KeyError。`maxsize` 缺省使用 topic 默认注册容量，提供时仅覆盖该订阅队列（正整数；历史记录器用它获取独立较大容量），不修改 topic 注册或其他订阅者。`unsubscribe(topic, queue)` 幂等移除订阅；topic 注册保留。
 - `publish(topic, item, *, confirm=None)` 在总线锁外依次入队，默认返回成功接收的订阅队列数，没有订阅返回 0。指定 `confirm=queue` 时仍广播，只统计该订阅队列的接收结果，返回 0 或 1。返回值只确认入队，不确认业务执行，不提供多订阅者事务。EventBus 不做 payload 类型检查。
 - DROP_OLDEST 满时丢旧保新，DROP_NEWEST 满时拒绝新项。`set_drop_callback` 的回调在队列更新并释放内部锁后运行，允许读取队列和发送回执。
 - BLOCK 只有调用 `BoundedQueue.put(item, timeout>0)` 才会等待。`EventBus.publish` 使用默认 timeout=0，满队列立即拒绝。设备配置和反馈控制入口都检查入队结果并显式报告拒绝，不自动重试。
@@ -120,7 +131,7 @@ Web 现行设备入口：`POST /api/device/apply`（完整 7 个 `art_params` + 
 
 `completion` 是单请求的进程内 Future。取消等待不取消命令。每个对象只完成一次，`measurement.result` 广播同一终态，广播次序不保证等于提交次序。Web 请求等待原 completion（shield），超时返回 504 `outcome=unknown` 不取消核心；客户端重读状态而不是按缓存 revision 拒绝后续草稿。命令和回执均不写入配置文件。
 
-`measurement.status` 承载已生效的完整只读状态。`revision` 是处理器的提交版本，`tag_versions` 把仍存在的 tag 映射到其定义最后发生变化的版本。比值的分子或分母定义变化时同步换版。`ScopeApplication` 锁存最新状态，Web state/WS 与反馈按最新版本清除或过滤旧数据，不依赖逐条删除通知或新帧。Web state 所读的版本与完整定义必须来自 `MeasurementProcessor.state_snapshot()` 的同一次加锁快照，不能分别读取 status/specs 后拼成可能跨版本的组合。`runtime.metrics.measurement_config_worker` 返回取出、应用、跳过数 `changes_received` / `changes_applied` / `changes_skipped`、两队列待处理总数 `queue_size` 和包含拒绝、替代、退出在内的终态计数 `outcomes`。
+`measurement.status` 承载已生效的完整只读状态。`revision` 是处理器的提交版本，`tag_versions` 把仍存在的 tag 映射到其定义最后发生变化的版本。比值的分子或分母定义变化时同步换版。首版历史记录在这些字段之外增加带默认值的 `specs: tuple[MeasurementSpec, ...] = ()` 与 `timestamp: float`（默认 `time.perf_counter()`，均 `compare=False`）：`MeasurementProcessor.set_specs` 在同一把锁内发布与 `tag_versions` 同一版本的完整不可变定义快照和发布时刻，供记录器按版本关联定义并和帧 `acquired_at` 排序；既有 HTTP/WS 状态渲染仍只输出 `revision/tag_versions`，不改变既有响应形状，`specs` 缺失而 `tag_versions` 非空时记录器按 `unknown_definition` 处理而不猜测（`specs` 与 `tag_versions` 均空表示删除全部定义）。`ScopeApplication` 锁存最新状态，Web state/WS 与反馈按最新版本清除或过滤旧数据，不依赖逐条删除通知或新帧。Web state 所读的版本与完整定义必须来自 `MeasurementProcessor.state_snapshot()` 的同一次加锁快照，不能分别读取 status/specs 后拼成可能跨版本的组合。`runtime.metrics.measurement_config_worker` 返回取出、应用、跳过数 `changes_received` / `changes_applied` / `changes_skipped`、两队列待处理总数 `queue_size` 和包含拒绝、替代、退出在内的终态计数 `outcomes`。
 
 ### 反馈命令与状态
 
@@ -157,6 +168,6 @@ Web 现行反馈入口（写操作全部经 `FeedbackControl`，不直接调用 
 
 ## 验证与修改规则
 
-跨线程路径见 [Web 端到端用例](../../tests/e2e/test_web_flow.py) 和 [ART 验收用例](../../tests/e2e/test_art_acceptance.py)。设备用例见 [test_device_manager.py](../../tests/test_device_manager.py) 和 [test_application.py](../../tests/test_application.py)。Web/配置契约见 [test_web.py](../../tests/test_web.py)、[test_phase2_web.py](../../tests/test_phase2_web.py)、[test_phase2_restore.py](../../tests/test_phase2_restore.py)、[test_offline_tests.py](../../tests/test_offline_tests.py)、[test_config_manager.py](../../tests/test_config_manager.py)。其他相关回归文件包括 [test_event_bus.py](../../tests/test_event_bus.py)、[test_measurement_control.py](../../tests/test_measurement_control.py)、[test_feedback_command_worker.py](../../tests/test_feedback_command_worker.py) 和 [test_feedback_manager.py](../../tests/test_feedback_manager.py)。测试范围及最新结果只在 [NOW](../current/NOW.md) 维护。
+跨线程路径见 [Web 端到端用例](../../tests/e2e/test_web_flow.py) 和 [ART 验收用例](../../tests/e2e/test_art_acceptance.py)。设备用例见 [test_device_manager.py](../../tests/test_device_manager.py) 和 [test_application.py](../../tests/test_application.py)。Web/配置契约见 [test_web.py](../../tests/test_web.py)、[test_phase2_web.py](../../tests/test_phase2_web.py)、[test_phase2_restore.py](../../tests/test_phase2_restore.py)、[test_offline_tests.py](../../tests/test_offline_tests.py)、[test_config_manager.py](../../tests/test_config_manager.py)。历史记录消费者与 `subscribe` 容量覆盖见 [test_history_recorder.py](../../tests/test_history_recorder.py)、[test_history_viewer.py](../../tests/test_history_viewer.py)、[test_history_integration.py](../../tests/test_history_integration.py)、[test_history_e2e.py](../../tests/test_history_e2e.py)（`--group history`）；其他相关回归文件包括 [test_event_bus.py](../../tests/test_event_bus.py)、[test_measurement_control.py](../../tests/test_measurement_control.py)、[test_feedback_command_worker.py](../../tests/test_feedback_command_worker.py) 和 [test_feedback_manager.py](../../tests/test_feedback_manager.py)。测试范围及最新结果只在 [NOW](../current/NOW.md) 维护。
 
 topic 改动须同时更新本表、生产/消费路径、必要测试和 AGENTS 的 topic 列表；实机和端到端验收见 [待办](../status/ACTIVE_TODO.md)。

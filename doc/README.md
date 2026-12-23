@@ -32,7 +32,8 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 | 编辑反馈任务、人工放行或执行启动/显式配置恢复 | [环境与运行指南](guides/ENVIRONMENT.md#反馈编辑与人工放行) → [反馈规范](specs/FEEDBACK_SPEC.md#配置恢复与拒绝) → [前端说明](../frontend/README.md) |
 | 修改 PID、反馈命令或发送器 | [反馈规范](specs/FEEDBACK_SPEC.md) → [待办](status/ACTIVE_TODO.md) |
 | 核对 Vue 替换 Qt 的范围、阶段验收与未关闭项 | [分阶段迁移方案](project/VUE_MIGRATION_PLAN.md) → [待办](status/ACTIVE_TODO.md) → [当前状态](current/NOW.md) |
-| 了解长期测量记录、反馈历史与独立回放的规划 | [长期测量记录方案](project/MEASUREMENT_HISTORY_PLAN.md) → [待办](status/ACTIVE_TODO.md) |
+| 了解长期测量记录、反馈历史与独立回放的规划 | [长期测量记录方案](project/MEASUREMENT_HISTORY_PLAN.md) → [首版实现约定](project/MEASUREMENT_HISTORY_IMPLEMENTATION.md) → [待办](status/ACTIVE_TODO.md) |
+| 使用或修改长期测量记录与独立只读回放 | [历史记录规范](specs/HISTORY_SPEC.md) → [环境指南](guides/ENVIRONMENT.md#长期测量记录与独立回放) → [回归职责](guides/REGRESSION_TESTS.md#功能分类与定向入口) → [前端说明](../frontend/README.md#独立回放测量历史) |
 | 查看演进与后续方向 | [路线图](status/ROADMAP.md) → 待办 |
 | 整理或新增文档 | [元数据规则](governance/DOCUMENT_METADATA.md) → [ADR 0001](adr/0001-document-governance.md) |
 | 查历史方案与记录 | [归档索引](archive/INDEX.md)，不作为当前实现依据 |
@@ -46,6 +47,7 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 | 系统组件、数据模型和线程分工 | [ARCHITECTURE.md](project/ARCHITECTURE.md) |
 | topic、载荷和队列语义 | [EVENTBUS_SPEC.md](specs/EVENTBUS_SPEC.md) |
 | 反馈生命周期、PID 与目标设备接口 | [FEEDBACK_SPEC.md](specs/FEEDBACK_SPEC.md) |
+| 长期测量记录、SQLite 历史与只读回放契约 | [HISTORY_SPEC.md](specs/HISTORY_SPEC.md) |
 | 文档分类、生命周期和权威 | [DOCUMENT_METADATA.md](governance/DOCUMENT_METADATA.md) |
 | 活跃待办 | [ACTIVE_TODO.md](status/ACTIVE_TODO.md) |
 

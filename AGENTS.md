@@ -49,7 +49,7 @@ Rules for AI agents working in this repository.
 
 ## Project Shape
 
-当前实现是 `codex/vue` 分支的第二阶段：独立 Python 服务（`ScopeApplication` + Starlette HTTP/WebSocket）和 Vue 3 前端，Qt 运行依赖、`scope/ui/` 与 Qt 专用入口/测试已删除。第二阶段已实现设备通讯测试/人工 retry 与故障提示、完整标量/Ratio/窗口/趋势/平台告警、反馈完整编辑与启动/显式配置恢复；现场实机验收、性能对照、发布交付及未关闭事项见 [ACTIVE_TODO](doc/status/ACTIVE_TODO.md)。现状与证据见 [NOW](doc/current/NOW.md)，阶段范围见 [迁移计划](doc/project/VUE_MIGRATION_PLAN.md)。Qt 实现只由 Git 历史保留，不维护长期双前端或内部兼容层。
+当前实现是 `codex/vue` 分支：独立 Python 服务（`ScopeApplication` + Starlette HTTP/WebSocket）和 Vue 3 前端，Qt 运行依赖、`scope/ui/` 与 Qt 专用入口/测试已删除。已实现设备通讯测试/人工 retry 与故障提示、完整标量/Ratio/窗口/趋势/平台告警、反馈完整编辑与启动/显式配置恢复，以及首版长期测量记录（后台记录器 + 按 UTC 月分库的 SQLite）与独立只读回放（独立进程/端口与 `history.html`）；现场实机验收、性能对照、发布交付及未关闭事项见 [ACTIVE_TODO](doc/status/ACTIVE_TODO.md)。现状与证据见 [NOW](doc/current/NOW.md)，阶段范围见 [迁移计划](doc/project/VUE_MIGRATION_PLAN.md)，历史契约见 [HISTORY_SPEC](doc/specs/HISTORY_SPEC.md)。Qt 实现只由 Git 历史保留，不维护长期双前端或内部兼容层。
 
 The intended runtime architecture is:
 
@@ -69,6 +69,9 @@ HTTP feedback / RPyC setpoint -> ScopeApplication -> FeedbackControl -> feedback
 Startup / HTTP config restore -> ScopeApplication 恢复编排 -> measurements applied 且取得实际 revision
     -> FeedbackControl.load_batch(expected_measurement_revision)（不应用 device、不自动放行真实输出）
 HTTP/WS -> scope/web.py 具体业务接口与有界显示流；Vue 不直接访问驱动或任意 topic
+frame.fitted / measurement.status / feedback.status / device.status
+    -> HistoryRecorder（既有 EventBus 的额外订阅，独立容量/有界队列）-> 有界写队列 -> history-writer -> SQLite 月库
+SQLite 月库 -> python -m scope.history_viewer（独立只读进程/回环端口）-> history.html（只读 /api/history/*）
 ```
 
 ## Non-Negotiable Architecture Rules
@@ -85,6 +88,8 @@ HTTP/WS -> scope/web.py 具体业务接口与有界显示流；Vue 不直接访�
 - Feedback runtime behavior must live in `FeedbackManager` and `FeedbackWorker`.
 - Feedback editing, target changes, pause/resume/remove and batch restore must go through the shared `FeedbackControl` (Web/启动恢复与 RPyC 共用)；PID/目标业务校验留在 Manager。`expected_pid_revision`/`expected_measurement_revision` 在核心执行边界校验，旧版本拒绝且不改 worker。`update_target` 的 `target=null` 显式移除目标；目标更新后 worker 暂停等待人工恢复；`resume` 回执只是人工放行请求，不授予许可，运行状态仍由核心健康、时效、版本与输出许可决定。
 - Configuration restore orchestration lives in `ScopeApplication` (not in Web/Vue): 只恢复 `measurements` 与 `feedback_workers`，不应用 `device`、不打开设备、不等待帧；只有测量 completion `applied` 且取得实际 `status.revision` 后才以该 revision 提交 `load_batch(expected_measurement_revision)`；测量失败/超时/取消不投递旧批次，反馈批次失败整批保留原 worker；新恢复或手动反馈操作取消尚未投递的旧恢复；旧恢复完成/取消不得覆盖新恢复状态。恢复的真实目标保持 `require_resume` 暂停、不创建 sender 或探测目标，直到本地操作员手动放行。恢复不新增 EventBus topic；阶段经 `GET /api/state` 的 `restore` 暴露（前端在 `applying_*` 期间有限轮询，不依赖新帧）。
+- 长期测量记录由 `ScopeApplication` 管理的 `HistoryRecorder`（`scope/history/`）经既有 EventBus 消费 `frame.fitted`、`measurement.status`、`feedback.status`、`device.status`，不新增 topic、不参与测量计算/设备健康/反馈许可。`MeasurementStatus` 可带与 `tag_versions` 同版本的 `specs` 定义快照，`EventBus.subscribe(..., maxsize=)` 仅覆盖该订阅者容量。记录器只做有界内存统计，磁盘写入在独立 `history-writer` 线程按 UTC 自然月 SQLite 事务完成；写盘/重试/退出等待不得阻塞采集回调、测量、反馈或 Web 循环。`--mock` 不创建/更新历史库；`ScopeApplication` 未显式收到 `history_config` 默认禁用且不读取真实 `~/.digital_scope`。正常退出先停止实时生产者，再封存尾段、限时刷盘并回收记录/写盘线程。记录失败只进入 `state.history` 与日志，不改变输出许可。
+- 历史回放只经独立只读入口 `python -m scope.history_viewer` 读取已提交 SQLite 月库：独立进程/回环端口/独立 `history.html` 前端，不导入或启动 `ScopeApplication`、设备、反馈、RPyC、实时 Web，不访问记录器内存、不请求强制提交、不接入实时页面/WS，不发送写请求。回放只显示已提交数据，未提交的最近区间允许暂不可见；`scope.history_viewer` 的静态入口缺失时启动前明确失败。契约见 [HISTORY_SPEC](doc/specs/HISTORY_SPEC.md)。
 - Do not reintroduce `scope/processing/`.
 - Do not reintroduce `FeedbackSlot`, `DataSubscription`, `PidFeedbackSlot`, or `dispatch_raw()`.
 - Do not reintroduce Qt/PyQt6/pyqtgraph/qasync as runtime or test dependencies, or add a second UI/backend path. Display decimation must never modify `RawFrame`, measurement, PID or feedback inputs.
@@ -109,6 +114,8 @@ Current required topics:
 
 `frame.fitted` 的 `invalid_reasons` 按 tag 锁存，普通帧淘汰不能丢失暂停原因。每个 worker 独立消费最新值。真实输出要求 `device.status` 为健康 ART、帧来源和代次匹配、采集时间有效、测量定义仍有效、worker 已启用。模拟、重建、故障或退出时禁止真实输出，恢复后需手动放行。远程设定值不得改写误差保护。
 
+历史记录器只消费上述既有 topic（`frame.fitted`、`measurement.status`、`feedback.status`、`device.status`），不新增 topic、不发布 topic；`EventBus.subscribe` 的 `maxsize` 覆盖只作用于该订阅队列，其他订阅者仍用 topic 默认容量。详见 [EventBus 规范](doc/specs/EVENTBUS_SPEC.md#长期测量记录消费者)。
+
 ## Web / UI Rules
 
 - Vue keeps only drafts, selection, colors, trend/alert view state and view state; it must not infer device health, output permission or applied measurement revision from waveforms or lack of frames. Read `GET /api/state` / `/api/config` / `GET /api/feedback` and explicit receipts; a timeout or disconnect means outcome unknown and must not auto-retry writes. Trends are display-only and never write back; platform alerts never pause workers or clear valid measurements.
@@ -117,6 +124,7 @@ Current required topics:
 - Backend state and command receipts must not depend on new frames or browser connections. `ScopeApplication` and `ScopeApplication.authoritative_state()` are the projection source; per-connection subscriptions/queues are bounded, coalesce replaceable state and are cleaned up on disconnect without stopping acquisition/measurement.
 - Display decimation (extrema-preserving, non-finite as `None`, bounded length) lives only in the Web display path. It never changes core measurement/feedback input.
 - 第二阶段通过现有共享 API 提供完整反馈编辑/CRUD、人工确认 resume、启动/显式配置恢复与设备 test/retry；不要把这些操作做成绕过核心许可的入口。由启动/显式恢复（`load_batch` `require_resume`）或 `update_target` 得到的带真实目标 worker 保持暂停，需人工确认 `resume` 且核心许可成立；健康 ART 上经 `FeedbackControl` 直接 `add` 的真实目标按 Manager 既有 `add_worker(require_resume=False)` 规则运行，模拟/无输出许可/故障时保持暂停（与 [FEEDBACK_SPEC](doc/specs/FEEDBACK_SPEC.md#生命周期与保护) 一致）。`resume` 只能作为放行请求，回执成功不表示正在运行或已许可，页面以 `state.feedback`/`GET /api/feedback` 为准。设备故障按 `requires_attention`/`incident_id` 非模态提示，同一故障编号不重复刷屏；未知结果重读状态、不自动重试。没有自动输出放行/禁用输出许可的额外接口，不把测试通过、应用回执、恢复成功或帧到达解释为真实输出已放行。
+- 历史回放页面是独立只读入口（`/api/history/meta|items|series|summary|export.csv`），不复用实时 `store.ts`/WebSocket/写操作，不请求 `/api/state`、`/api/feedback`、`/api/stream`，不发送写请求；只显示已提交数据并标注最后提交时间、显示时区与只读语义。浏览器内存趋势与后台历史互不替代；回放前端不能控制设备/反馈，也不修改历史库。配置/启动/故障排查见 [环境指南](doc/guides/ENVIRONMENT.md#长期测量记录与独立回放)。
 
 ## Config Rules
 
@@ -148,9 +156,11 @@ Current required topics:
 
 分类、改动影响映射和经授权的全量命令见[回归测试职责](doc/guides/REGRESSION_TESTS.md)。`--e2e` 选择完整端到端子集，仅在应用流程相关时运行；定向 E2E 可指定文件/节点。命令行显式选择不代替会话授权。实物操作与证据另按 [ART 验收](doc/guides/ART_ACCEPTANCE.md) 执行。
 
-离线运行器不再设置 Qt 环境；测试进程与夹具不得导入 PyQt6/pyqtgraph/qasync/`scope.ui`。`RUNTIME_THREADS` 审计包含设备、测量、异步服务、模拟器与反馈 RPyC 线程；新增后台线程须纳入并验证退出清理。
+离线运行器不再设置 Qt 环境；测试进程与夹具不得导入 PyQt6/pyqtgraph/qasync/`scope.ui`。`RUNTIME_THREADS` 审计包含设备、测量、异步服务、模拟器、反馈 RPyC 与历史记录/写盘线程（`history-recorder`、`history-writer`）；新增后台线程须纳入并验证退出清理。
 
 第二阶段后端契约/恢复安全回归归入 `phase2` 分类（`test_phase2_web.py`、`test_phase2_restore.py`）；浏览器 smoke 覆盖设备 test/retry/故障、完整测量/趋势/平台告警、反馈 CRUD/目标暂停/人工 resume 与配置恢复。运行方式仍是定向选择，具体结果与覆盖只在 [NOW](doc/current/NOW.md) 维护。
+
+首版长期测量记录与独立回放回归归入 `history` 分类（`test_history_recorder.py`、`test_history_viewer.py`、`test_history_integration.py`、`test_history_e2e.py`）；只使用临时目录、注入时钟/替身与合成数据，不写 `~/.digital_scope` 或现场历史库，不连接真实 ART/反馈目标。回放前端由 `frontend/scripts/history.mjs`（合成只读 API）与 `frontend/scripts/history-e2e.mjs`（真实只读 viewer + 独立跨月 SQLite 夹具 + 构建产物）做真实浏览器检查；`frontend/dist` 同步须整包同步（新 `index.html` 引用新的 `index-*` 共享 chunk）。具体结果与未验证边界只在 [NOW](doc/current/NOW.md) 维护。
 
 Current test baseline and evidence: [`doc/current/NOW.md`](doc/current/NOW.md).
 
@@ -164,6 +174,7 @@ If the project environment cache/temp directories deny access, use the dedicated
 - If architecture changes, update `doc/project/ARCHITECTURE.md`.
 - If topics change, update `doc/specs/EVENTBUS_SPEC.md` and the topic list above.
 - If feedback behavior changes, update `doc/specs/FEEDBACK_SPEC.md`.
+- If history recording, SQLite storage or read-only replay behavior changes, update `doc/specs/HISTORY_SPEC.md` and the corresponding [plan](doc/project/MEASUREMENT_HISTORY_PLAN.md)/[implementation agreement](doc/project/MEASUREMENT_HISTORY_IMPLEMENTATION.md) status and links.
 - If project status changes, update `doc/current/NOW.md`; maintain outstanding work only in `doc/status/ACTIVE_TODO.md`. Update `doc/status/ROADMAP.md` when development direction changes.
 - New documents must have governance front matter and an index entry. Root documentation is limited to README.md, AGENTS.md and optional CONTEXT.md; dependency manifests remain runtime assets.
 - Keep archived/superseded/deprecated material out of current authority. Preserve history under `doc/archive/`; dated records belong under `doc/status/`.
@@ -187,6 +198,7 @@ git diff --check
 | 测量/窗口/版本 | [EventBus 规范](doc/specs/EVENTBUS_SPEC.md)、MeasurementControl/Processor | 完整快照、删除/Ratio 依赖、旧结果与无效原因锁存 |
 | PID/反馈/发送器 | [反馈规范](doc/specs/FEEDBACK_SPEC.md)、FeedbackControl/Manager/Worker、PidController | 当前许可、时效、版本、在途撤销与目标协议；Web 编辑/CRUD 与恢复只经共享 Control，`resume` 不授予许可 |
 | UI/配置/服务化 | [迁移计划](doc/project/VUE_MIGRATION_PLAN.md)、scope/main.py、scope/application.py、scope/web.py、scope/config/settings.py、frontend/ | 草稿与生效、启动/显式恢复顺序与取消、非阻塞请求、客户端取消/超时、浏览器断连与每连接队列有界、`restore` 阶段轮询 |
+| 长期记录与独立回放 | [历史记录规范](doc/specs/HISTORY_SPEC.md)、scope/history/、scope/history_viewer.py、frontend/src/history/ | `--mock` 零写入与显式 `history_config`、定义/会话/分段/缺口与时间语义、有界队列/写失败/退出尾段与线程回收、只读不建库不改库、独立回放不请求实时接口/不启动设备反馈、月库容量与不自动清理 |
 | 测试与证据 | [回归职责](doc/guides/REGRESSION_TESTS.md)、scripts/run_offline_tests.py、[ART 验收](doc/guides/ART_ACCEPTANCE.md) | 分类映射、导入/网络隔离、真实接口与现场授权 |
 
 - 跨模块重构或改动安全/持久化边界后做有界审查：只检查本次调用链及相邻边界的权威状态、重复机制、取消/超时、退出清理与证据去向；不要升级成全仓审计或全量回归。

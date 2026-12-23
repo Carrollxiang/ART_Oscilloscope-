@@ -5,7 +5,7 @@ scope: project.technology
 authority: supporting
 owner: ART Oscilloscope maintainers
 last_verified: "2026-12-23"
-applies_to: codex/vue second-stage Vue 3 + Python service stack; Qt removed
+applies_to: codex/vue Vue 3 + Python service stack; Qt removed; SQLite measurement history and independent read-only replay added
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
@@ -24,7 +24,8 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 | 异步运行（反馈） | RPyC + asyncio | RPyC 用于 sender 外发与默认开启的本机入站设定值服务。因为 `ScopeApplication` 装配时会导入反馈/RPyC 模块（`--no-rpyc` 只关闭监听、不延迟导入），`rpyc>=5.3` 是**核心依赖**，默认无 Qt 服务安装即可启动；`feedback` extra 继续提供串口/Modbus/httpx 等可选组语义 |
 | ART 采集 | 仓库 `artdaq` 包 + 厂商驱动/DLL | hardware 模式需实际安装与设备；离线测试以导入拦截和受控替身隔离 |
 | 配置 | JSON + dataclasses + `SettingsStore` | 旧 `channels/device/measurements/feedback_workers` 文档可读写；显式序列化，原子保存与 `.bak`，读取不应用、不写文件；启动/显式恢复只投递 measurements+feedback_workers，不应用 device |
-| 测试 | pytest、pytest-asyncio、trustme、httpx | 使用项目环境与离线运行器；trustme 提供本机回环测试证书；Starlette TestClient 需要 httpx；第二阶段新增 `phase2` 分类（test_phase2_web、test_phase2_restore）与更新后的浏览器 smoke。不再有 Qt 测试依赖 |
+| 长期历史与回放 | 标准库 `sqlite3`（按 UTC 自然月分库、WAL、`synchronous=FULL`、只读 `mode=ro`）+ 独立 Starlette 只读应用 `scope/history_viewer.py` | 不新增 Python 依赖；记录器在独立 `history-recorder`/`history-writer` 线程，回放为独立进程/回环端口与 `frontend/history.html` 入口；契约见 [HISTORY_SPEC](../specs/HISTORY_SPEC.md) |
+| 测试 | pytest、pytest-asyncio、trustme、httpx | 使用项目环境与离线运行器；trustme 提供本机回环测试证书；Starlette TestClient 需要 httpx；第二阶段新增 `phase2` 分类（test_phase2_web、test_phase2_restore），首版历史新增 `history` 分类（test_history_recorder/viewer/integration/e2e）与 `frontend/scripts/history.mjs`（合成只读 API）/`history-e2e.mjs`（真实只读 viewer + Edge）真实浏览器检查。不再有 Qt 测试依赖 |
 | 规划/可选 | pyserial、pymodbus、pyusb、scipy、h5py | extras 声明不能当作串口反馈、FFT 或 HDF5 存储已实现的证据 |
 | 已删除 | PyQt6、pyqtgraph、qasync、`scope/ui/`、`UIBridge`/`MainWindow`/`ScopeApp`、Qt 专用测试与入口 | 不在安装清单或运行/测试路径中；仅由 Git 历史保留 |
 
@@ -42,13 +43,15 @@ scope/
   runtime/                EventBus、测量处理/规格、MeasurementControl、PID、ConfigControl、命令 worker、回执和状态
   io/                     反馈 manager/worker/命令、RPyC 池与服务、AD9910/RTMQ/DAC sender
   config/settings.py      SettingsStore（草稿读写/校验/原子保存）与 ConfigManager 数据能力
+  history/                长期记录器/配置/SQLite 月库/只读查询与独立查看器应用；scope/history_viewer.py 为只读回放 CLI 入口
 frontend/
   src/                    Vue 3 单页应用（设备表单/test/retry/故障提示、波形与窗口编辑、完整测量/趋势/平台告警、反馈编辑、配置保存/回读/恢复）
+  src/history/            独立只读回放页（history.html）：选路/跨月/多图/游标/定义/选区统计/CSV
   dist/                   生产构建产物（由 Python 服务静态托管）
   package.json / package-lock.json / vite.config.ts / tsconfig.json
 artdaq/                   ART 驱动包装
-tests/                    离线回归与端到端（无 Qt；含 phase2 契约/恢复安全测试与 e2e/test_web_flow、e2e/test_art_acceptance）
-scripts/                  离线测试运行器、内存/队列诊断、ART 验收与文档治理校验
+tests/                    离线回归与端到端（无 Qt；含 phase2 契约/恢复安全、history 记录/回放测试与 e2e/test_web_flow、e2e/test_art_acceptance）
+scripts/                  离线测试运行器、内存/队列诊断、ART 验收、历史负载脚本（可选）与文档治理校验
 feedback_example/         反馈服务示例
 config/                   项目配置
 doc/                      分类文档

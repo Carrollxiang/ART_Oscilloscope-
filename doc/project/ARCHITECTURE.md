@@ -5,7 +5,7 @@ scope: runtime.architecture
 authority: canonical
 owner: ART Oscilloscope maintainers
 last_verified: "2026-12-23"
-applies_to: codex/vue second-stage working tree with ScopeApplication, Starlette Web and Vue; feedback editing/restore and device test/retry added; Qt removed
+applies_to: codex/vue working tree with ScopeApplication, Starlette Web and Vue; feedback editing/restore, device test/retry and first-version local measurement history/read-only replay added; Qt removed
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
@@ -14,7 +14,7 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 本文描述当前代码的组件与线程分工；必须保持的架构约束由 [AGENTS](../../AGENTS.md) 定义。代码基线与验证证据见 [NOW](../current/NOW.md)。
 
-本次核对覆盖 `codex/vue` 第二阶段：`ScopeApplication` 接管后台装配与启动/显式配置恢复编排，`scope/web.py` 提供同源 HTTP/WebSocket 及设备 test/retry、完整反馈编辑与配置恢复接口，Vue 3 前端位于 `frontend/` 并补齐完整测量/Ratio、窗口交互、趋势、平台告警与反馈编辑；`scope/ui/`、Qt 依赖与 Qt 启动入口已删除。证据范围与结果见 [NOW](../current/NOW.md)，不含实机验收；未关闭事项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)。
+本次核对覆盖 `codex/vue`：`ScopeApplication` 接管后台装配与启动/显式配置恢复编排，`scope/web.py` 提供同源 HTTP/WebSocket 及设备 test/retry、完整反馈编辑与配置恢复接口，Vue 3 前端位于 `frontend/` 并补齐完整测量/Ratio、窗口交互、趋势、平台告警与反馈编辑；首版长期测量记录器由 `ScopeApplication` 管理、经既有 EventBus 消费并写入按 UTC 月分库的 SQLite，独立只读回放入口使用单独进程/端口/前端入口，不接入实时页面；`scope/ui/`、Qt 依赖与 Qt 启动入口已删除。行为契约见 [历史记录规范](../specs/HISTORY_SPEC.md)，证据范围与结果见 [NOW](../current/NOW.md)，不含实机验收；未关闭事项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)。
 
 ## 校验职责与合并原则
 
@@ -26,6 +26,7 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 | 校验位置/内容 | 上游无法排除的故障；处理决定 |
 | --- | --- |
+| `--demo-30` 启动条件与回执 | CLI 可遗漏 `--mock`，在解析阶段拒绝该组合。自动提交前只允许模拟应用实例，启动恢复需成功并包含反馈批次回执。单独的模拟 `apply` 需返回 `applied`。失败或超时即退出，不重试未知命令，不转入硬件路径。 |
 | JSON 读取、字段/列表结构、dataclass 构造 | 文件由外部编辑，缺字段、错误类型、非法规格；保留输入检查 |
 | MeasurementSpec 单项约束 | 负通道、倒置窗口、自引用、非法平台容差；构造时检查，运行期不重做 |
 | MeasurementConfigWorker 主题/编号、规格类型、tag/feature/窗口类型 | EventBus 可由其他发布者直接提交；构造器未覆盖的字段类型、非有限时间与非法类型；保留命令边界检查 |
@@ -56,6 +57,9 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 | RPyC 认证、类型/范围、运行线程设定值入口 | 网络请求身份和授权范围无法由本地入口推断；本地入口也可独立调用；保留各入口责任及等待后的生命周期检查；`ScopeApplication.stop()` 按依赖先关闭入口/完成回执再退出 |
 | 验收源码摘要、配置预检后比对、报告交接摘要 | 分别识别未提交源码差异、预检到执行之间的文件变化、交接后的文件变化；保留，无逐帧 hash |
 | 验收报告解析、run_id/序列/回执/帧字段复核 | 持久化后可能截断、混批、缺项或结构不合法；保留。摘要格式检查不证明报告来源或内容真实性 |
+| `history` 配置校验（SettingsStore / 默认配置） | 配置文件由外部编辑：周期非正/非有限、`bool` 充当数字、`directory` 为空或非字符串、`enabled` 非布尔；`validate_config_document` 拒绝非法 `history`，`scope.main` 读取失败时禁用记录并记录日志，不阻塞服务与启动恢复 |
+| 历史记录器的事件关联（HistoryRecorder） | `measurement.status` 被合并/丢弃后帧版本无匹配定义、`frame.fitted` 队列丢弃、序号不连续、墙钟跳变、设备离开采集状态；记录器按事件内 `specs`/`tag_versions` 关联版本，不匹配时记缺口并跳过，不猜测定义、不改写测量/反馈/设备状态 |
+| 历史写盘与只读回放的边界（store / query / viewer） | 慢盘、写失败、队列溢出、退出超时可能丢数据或丢失范围：写线程有界重试并保留 `unsaved_*`/`lost_*` 状态，不反压实时链路；查看器在请求边界校验时间/参数/方法，以 `mode=ro` 打开已提交库，不创建目录、不触发提交；损坏库/未知 schema 明确报错 |
 
 ## 固定测量窗口与平台诊断
 
@@ -81,6 +85,9 @@ ArtDevice / SimulatorDevice
                               │                                      └→ FeedbackManager → FeedbackWorker
                               │                                                           → PidController → sender
                               └→ scope/web.py 有界显示队列 → WebSocket waveform → Vue
+frame.fitted / measurement.status / feedback.status / device.status
+  → HistoryRecorder（独立有界订阅，只汇总不参与计算/许可）→ 有界写队列 → history-writer → SQLite 月库（WAL）
+SQLite 月库 → scope/history_viewer（独立只读进程/端口）→ history.html 前端（只读 /api/history/*）
 
 Vue 设备草稿 / HTTP apply → scope/web.py → scope.application → ConfigControl
   → config.change → ConfigWorker → DeviceManager
@@ -107,14 +114,14 @@ Vue 配置恢复 / 启动恢复 → POST /api/config/restore / ScopeApplication.
 | 组件 | 实现位置 | 职责 |
 | --- | --- | --- |
 | ScopeApplication | [application.py](../../scope/application.py) | 唯一后台装配与生命周期：EventBus、设备/测量/反馈服务、RPyC、后台异步任务与状态锁存；启动恢复/显式恢复的唯一编排（测量→反馈、取消/超时/代次、`state.restore`）；`GET /api/feedback` 权威读取与手动反馈写入口；退出按依赖清理 |
-| 服务入口 | [scope/main.py](../../scope/main.py) | HTTP/CLI 参数、回环校验、缺前端构建资源时启动前失败；构造 `ScopeApplication`+Web 应用并交给 Uvicorn；根 [main.py](../../main.py) 只转发 |
+| 服务入口 | [scope/main.py](../../scope/main.py) | HTTP/CLI 参数、回环校验、缺前端构建资源时启动前失败；构造 `ScopeApplication`+Web 应用并交给 Uvicorn；30 路演示使用[独立配方](../../scope/mock_demo.py)和临时配置，在主线程等待恢复与模拟采集回执。根 [main.py](../../main.py) 只转发 |
 | Web 接口 | [scope/web.py](../../scope/web.py) | 同源 HTTP 业务路由（设备 apply/test/retry、测量、配置读写/恢复、反馈查询/编辑/批量）、会话/Origin 校验、JSON 结构边界、异步等待原 completion（shield，不取消核心）、状态 DTO（含 `restore`）、每连接有界 WS 订阅与保极值显示抽取、静态资源 |
 | Vue 前端 | [frontend/](../../frontend/) | 设备草稿/应用/测试/重试/故障提示、完整测量与窗口编辑、固定配色、波形、趋势、平台告警、反馈完整编辑/CRUD/确认恢复、配置保存/回读/恢复与连接/结果未知提示；不推断健康、许可或生效版本，不直接访问驱动/内部 topic |
 | DeviceManager | [device_manager.py](../../scope/hardware/device_manager.py)、[device_settings.py](../../scope/hardware/device_settings.py) | 校验配置、持有设备会话、提交或恢复配置、发布状态和帧、执行通讯测试 |
 | StreamWatchdog | [stream_watchdog.py](../../scope/hardware/stream_watchdog.py) | 按 ART 会话记录采集进度，锁存超时，由 DeviceManager 判断状态转换 |
 | AcquisitionDevice / DeviceConfig | [device.py](../../scope/hardware/device.py) | 硬件抽象、配置数据类、健康回调 |
 | ArtDevice / TriggerDetector | [art_device.py](../../scope/hardware/art_device.py)、[trigger_detector.py](../../scope/hardware/trigger_detector.py) | ART 采集、恢复、连续数据的软件触发帧化 |
-| SimulatorDevice | [simulator.py](../../scope/hardware/simulator.py) | 线程驱动模拟采集回调 |
+| SimulatorDevice | [simulator.py](../../scope/hardware/simulator.py) | 线程驱动模拟采集回调。默认幅度调制深度为 5%，演示工厂可单独指定，不改变测量或 PID 输入路径 |
 | create_runtime_bus | [topics.py](../../scope/runtime/topics.py) | 为 `ScopeApplication` 和验收工具注册同一组 topic 和队列策略 |
 | EventBus | [event_bus.py](../../scope/runtime/event_bus.py) | 进程内多 topic pub/sub，每个订阅独立有界队列 |
 | MeasurementProcessor | [measurement_processor.py](../../scope/runtime/measurement_processor.py) | 按规格切片、计算、发布结果 |
@@ -127,6 +134,8 @@ Vue 配置恢复 / 启动恢复 → POST /api/config/restore / ScopeApplication.
 | FeedbackRpycServer | [feedback_rpyc_server.py](../../scope/io/feedback_rpyc_server.py) | 本机默认只读，跨主机双向 TLS，授权写入通过命令入口 |
 | FeedbackManager / Worker | [manager](../../scope/io/feedback_manager.py)、[worker](../../scope/io/feedback_worker.py) | 共享订阅、无效原因锁存、每通道独立消费、输出许可与发送生命周期；`describe_workers` 权威编辑数据、PID/目标统一校验、目标更新后暂停待人工恢复 |
 | SettingsStore / ConfigManager | [settings.py](../../scope/config/settings.py) | `SettingsStore` 负责用户/默认配置草稿读写、校验、来源与反馈段回退、原子保存与 `.bak`；`ConfigManager` 保留默认路径、JSON 与默认测量数据能力（不接收窗口对象） |
+| HistoryRecorder / HistoryStore | [scope/history/](../../scope/history/) | 历史配置解析与校验（`config.py`）、SQLite schema/月库打开与事务写入（`schema.py`、`store.py`）、在线统计/定义/反馈/设备事件/缺口与有界队列（`recorder.py`）；由 `ScopeApplication` 管理生命周期，独立记录/写盘线程，不参与业务计算或许可 |
+| 历史只读查看器 | [viewer.py](../../scope/history/viewer.py)、[history_viewer.py](../../scope/history_viewer.py)、[query.py](../../scope/history/query.py) | 独立 Starlette 应用与 `python -m scope.history_viewer` 入口；只读已提交 SQLite 月库，提供 `/api/history/meta|items|series|summary|export.csv` 与 `history.html` 静态入口；不导入 `ScopeApplication`、设备、反馈、RPyC 或实时 Web 模块 |
 
 ## 线程边界
 
@@ -136,6 +145,19 @@ Vue 配置恢复 / 启动恢复 → POST /api/config/restore / ScopeApplication.
 - MeasurementProcessor 使用独立线程。`ScopeApplication` 的 `async-worker` 线程运行采集进度检查、测量规格、反馈命令、反馈分发、恢复编排和 `runtime.metrics` 发布任务；发送器的阻塞 RPC 通过 executor 执行，启动配置读取用 `asyncio.to_thread`。恢复只等待原 completion（shield）并读写内存状态，不阻塞设备/测量线程或 Web 事件循环。`ScopeApplication.stop()` 先取消未完成恢复、关闭命令入口/撤销设备，再停止反馈、测量与异步任务。
 - 默认 `127.0.0.1:18864` 的 `feedback-rpyc` 监听线程及逐连接线程。查询切换到 asyncio loop 生成快照，修改经 EventBus 和执行回执；网络线程等待不会阻塞 Web 主循环。启动、关闭和返回语义见 [RPyC 指南](../guides/FEEDBACK_RPYC.md)。
 - 每个 WebSocket 连接独立订阅 `device.status`、`measurement.status`、`feedback.status`、`frame.raw`、`frame.fitted` 到有界队列，并在读取权威状态前完成订阅；发布侧经每连接的线程安全合并唤醒只保留至多一个待执行 `call_soon_threadsafe` 回调，状态合并后发完整 state，原始帧按 `hz` 限速保留最新，fitted 仅在与当前设备代次/测量版本匹配时发送。连接断开只退订自身队列并取消接收任务，不停止 app/设备；发送超过 `WS_SEND_TIMEOUT_S` 则关闭该连接，重连取新状态，不回放历史。HTTP 请求超时/客户端取消只结束等待，不取消或提前完成核心 completion。
+- 首版后台记录新增两个线程：`history-recorder` 消费既有 `frame.fitted`/`measurement.status`/`feedback.status`/`device.status`（各自独立容量覆盖，不改变其他订阅者）并汇总区间统计、定义、反馈状态、设备事件与缺口；`history-writer` 按库事务提交有界写入队列，慢盘/写失败不阻塞采集回调、测量、反馈或 Web 循环。两线程名纳入离线运行器 `RUNTIME_THREADS` 退出审计；正常退出先停止实时生产者，再封存尾段、限时刷盘并等待写线程退出。
+- 独立回放由单独进程（`python -m scope.history_viewer`）在回环地址提供独立 Starlette 应用与 `history.html` 入口；它不创建记录器、设备、反馈、RPyC、实时 Web 线程或自管常驻线程池，不共享 `ScopeApplication` 内存，只读取已提交 SQLite 月库；异步端点通过 Starlette/AnyIO `to_thread.run_sync` + 每应用独立 `CapacityLimiter`（重查询 4、`meta` 独立 1）执行查询（长查询不阻塞事件循环，取消不放大并发），不阻塞写端且不在原目录创建边车。
+
+## 长期测量记录与独立回放
+
+首版需求见[长期测量记录方案](MEASUREMENT_HISTORY_PLAN.md)，行为契约见[历史记录规范](../specs/HISTORY_SPEC.md)，实现模块与接口约定见[首版实现约定](MEASUREMENT_HISTORY_IMPLEMENTATION.md)。本节只说明架构边界与数据流。
+
+- **配置与装配**：`history` 顶层配置由 `SettingsStore`/`validate_config_document` 校验；`scope.main` 启动时读取一次并作为 `history_config` 交给 `ScopeApplication`，读取失败只禁用记录并记录日志。`ScopeApplication` 未显式收到历史配置时默认禁用，不读取真实 `~/.digital_scope`；`--mock` 时即使配置开启也不构造记录器、不建目录/库、不接收模拟来源事件，`state.history` 报告 `enabled:false, reason:"mock"`。启用记录本身不启动采集、不应用配置、不放行输出。
+- **只读消费**：`HistoryRecorder` 通过既有 EventBus 订阅 `frame.fitted`、`measurement.status`、`feedback.status`、`device.status`，不新增 topic、不发布 topic、不参与测量计算/健康判断/反馈许可。`EventBus.subscribe(..., maxsize=...)` 只覆盖记录器自己的订阅队列；`MeasurementStatus` 增加 `specs` 完整不可变定义快照，与 `tag_versions` 同版本发布，既有 HTTP 输出形状不变。
+- **统计与语义**：每路生效标量/Ratio 按 `interval_seconds`（支持范围 0.05–3600 秒）在线汇总有效样本的均值、总体标准差、min/max 及时间，并保存有效/无效计数、质量原因与 `gap_flags`；多个 Worker 共用一路只存一份。定义以 append-only 事件保存并带 `session_id`；采样时间用采集单调时钟映射 UTC，重启、设备代次/来源切换、墙钟跳变或离开采集状态时结束分段；月界先消费按采集时间归属旧月的积压再滚动，已封口区间/迟到旧月帧显式标记；缺口区分队列丢弃、序号缺口、采集中断、无样本、未知定义与墙钟跳变，断流不重填上次读数。反馈状态按 `(worker_id, session_id)` 保存有效区间与目标/状态并记录每会话已提交观察边界；设备事件保存故障/恢复状态变化；跨月保留新月月初可解释种子。反馈/设备快照不是完整指令审计。只读查询按月过滤/SQL 聚合或流式有界归并，同一请求固定一致只读快照，不把全量统计行载入内存；极端不可合并点/辅助事件有 413 硬上限并提示缩小范围。
+- **存储与故障隔离**：按 UTC 自然月分库 `history-YYYYMM.db`（schema version 1），WAL + `synchronous=FULL`，每库事务提交；跨月批次按所属月份拆分。写线程有限重试，仍失败则该批丢弃并报告 `unsaved_*`；写入队列/缓存有界，溢出丢最旧并累计 `lost_*`，不反压实时链路。正常退出封存不足周期的尾段、限时提交并确认线程退出；异常断电可能丢失上次成功提交后的缓存。详情见 [HISTORY_SPEC](../specs/HISTORY_SPEC.md#sqlite-存储schema-version-1)。
+- **状态与投影**：`HistoryRecorder.status()` 经 `ScopeApplication.authoritative_state()` 与 `GET /api/state.history` 暴露 `enabled/reason/running/last_commit_utc/last_error/pending_records/unsaved_*/lost_*/records_written/batches_written` 等；记录器失败只进入状态/日志，不改变设备/测量/反馈许可。`history` 为加性字段，既有实时接口形状不变。
+- **独立回放**：`scope.history_viewer` 使用独立进程/回环端口与 `frontend/history.html` 入口，只调用只读 `/api/history/*`（meta/items/series/summary/export.csv），只读已提交数据、不访问记录器内存、不请求强制刷新、不启动实时应用/设备/反馈/RPyC；未提交的最近区间允许暂不可见。回放页面不复用实时 `store.ts`/WebSocket/写操作，不请求 `/api/state`、`/api/feedback`、`/api/stream`。
 
 ## 测量规格的提交与生效
 
@@ -218,7 +240,9 @@ DeviceConfig 默认 16 通道、30,000 Sa/s、15,000 点，`acquisition_mode="co
 
 启动顺序：`ScopeApplication` 构造服务与锁存订阅 → `start()` 启动测量线程、异步消费者/监控/指标与 RPyC → 启动 ConfigWorker（不自动启动设备）→ 若 `restore_config_on_start`（`scope.main` 默认 `True`；`ScopeApplication` 默认 `False`）启动恢复任务 → Web 接受请求。服务就绪不等于已应用配置、已收到首帧或已获准真实输出。`scope.main` 在启动任何后台资源前检查前端构建资源并构造与 Web 共用的 `SettingsStore`。
 
-配置读取只产生草稿；保存只写用户文件。应用设备、提交测量与恢复反馈是独立的显式操作，各自有 completion/状态回执，无法跨三者原子回滚。启动恢复与 `POST /api/config/restore` 只恢复 `measurements` 与（请求时）`feedback_workers`：先提交完整测量快照，只有 `applied` 且取得实际 `status.revision` 后才以该 revision 提交 `load_batch`；测量失败、超时或取消不投递旧批次，反馈失败保留原任务；新恢复或手动反馈操作取消尚未投递的旧恢复；不应用 `device`、不打开设备、不等待新帧；恢复的真实目标保持 `require_resume` 暂停、不创建 sender，需本地操作员人工放行；两者都不写配置文件（启动恢复读取 `SettingsStore`，显式恢复不读盘）。`ScopeApplication(..., settings=None, restore_config_on_start=False, restore_timeout_s=10.0)` 默认关闭启动恢复且不读取真实 `~/.digital_scope`；`scope.main` 以 `restore_config_on_start=True` 构造并与 Web 共用同一 `SettingsStore`；`FeedbackControl` 的 `load_batch`、`expected_measurement_revision` 与整批校验语义保持不变。每阶段恢复等待上限 `restore_timeout_s`（默认 10 s）与 Web `action_timeout_s`（默认 10 s）是两层；等待超时或 expired 只取消尚未投递的恢复，不补投反馈，已投递批次不撤回。恢复进行阶段经 `GET /api/state` 的 `restore` 暴露，前端在 `applying_*` 期间有限轮询至终态；WS 不新增 topic、不单独推送恢复阶段变化，仅在初始 `state` 与既有状态事件触发重读时携带最新 `restore`。
+[30 路演示](../../start_mock.bat) 显式选择 `--mock --demo-30`。独立临时目录隔离配置与诊断记录，RPyC 和长期记录关闭。`ScopeApplication` 将演示的模拟器工厂传给 `DeviceManager`，实例仍由设备线程创建。入口关闭自动恢复调度，在 `start()` 后调用一次 `start_restore(source="startup")`，等待测量和反馈批次生效。随后通过 `ConfigControl.submit(..., action="apply")` 单独启动模拟采集。恢复逻辑本身仍不应用设备。演示配方只提供定义和无输出目标的任务，模拟帧沿既有 EventBus、MeasurementProcessor 和反馈链路处理。正常退出时先停止应用，再清理临时目录。
+
+配置读取只产生草稿；保存只写用户文件。应用设备、提交测量与恢复反馈是独立的显式操作，各自有 completion/状态回执，无法跨三者原子回滚。启动恢复与 `POST /api/config/restore` 只恢复 `measurements` 与（请求时）`feedback_workers`：先提交完整测量快照，只有 `applied` 且取得实际 `status.revision` 后才以该 revision 提交 `load_batch`；测量失败、超时或取消不投递旧批次，反馈失败保留原任务；新恢复或手动反馈操作取消尚未投递的旧恢复；不应用 `device`、不打开设备、不等待新帧；恢复的真实目标保持 `require_resume` 暂停、不创建 sender，需本地操作员人工放行；两者都不写配置文件（启动恢复读取 `SettingsStore`，显式恢复不读盘）。`ScopeApplication(..., settings=None, restore_config_on_start=False, restore_timeout_s=10.0)` 默认关闭启动恢复且不读取真实 `~/.digital_scope`；普通入口 `scope.main` 以 `restore_config_on_start=True` 构造并与 Web 共用同一 `SettingsStore`；`FeedbackControl` 的 `load_batch`、`expected_measurement_revision` 与整批校验语义保持不变。每阶段恢复等待上限 `restore_timeout_s`（默认 10 s）与 Web `action_timeout_s`（默认 10 s）是两层；等待超时或 expired 只取消尚未投递的恢复，不补投反馈，已投递批次不撤回。恢复进行阶段经 `GET /api/state` 的 `restore` 暴露，前端在 `applying_*` 期间有限轮询至终态；WS 不新增 topic、不单独推送恢复阶段变化，仅在初始 `state` 与既有状态事件触发重读时携带最新 `restore`。
 
 ## ART 验收路径
 
@@ -236,6 +260,6 @@ DeviceConfig 默认 16 通道、30,000 Sa/s、15,000 点，`acquisition_mode="co
 
 ## 差异与历史
 
-当前证据见 [NOW](../current/NOW.md)，后续验收见 [待办](../status/ACTIVE_TODO.md)。`scope/processing/`、FeedbackSlot、DataSubscription、PidFeedbackSlot 和 dispatch_raw 已退出当前架构。Qt UI、`UIBridge`、`MainWindow`、`ScopeApp` 与 Qt 依赖已随 V5 删除，由 Git 历史与旧归档追溯。第二阶段已实现设备 test/retry 与故障提示、完整测量/Ratio/窗口/趋势/平台提醒、反馈编辑与启动/显式恢复；现场实机验收、性能对照、发布交付及待办中未关闭项仍未完成，不以离线/浏览器 mock 结果替代实机证据。
+当前证据见 [NOW](../current/NOW.md)，后续验收见 [待办](../status/ACTIVE_TODO.md)。`scope/processing/`、FeedbackSlot、DataSubscription、PidFeedbackSlot 和 dispatch_raw 已退出当前架构。Qt UI、`UIBridge`、`MainWindow`、`ScopeApp` 与 Qt 依赖已随 V5 删除，由 Git 历史与旧归档追溯。第二阶段已实现设备 test/retry 与故障提示、完整测量/Ratio/窗口/趋势/平台提醒、反馈编辑与启动/显式恢复；首版长期测量记录与独立只读回放已实现并完成离线/临时目录/合成数据及真实只读 viewer+Edge 验证（契约见 [HISTORY_SPEC](../specs/HISTORY_SPEC.md)）；现场实机验收、长期真实负载/容量、性能对照、发布交付及待办中未关闭项仍未完成，不以离线/浏览器 mock 结果替代实机证据。
 
 topic 参数和队列语义只在 [EventBus 规范](../specs/EVENTBUS_SPEC.md) 维护；反馈行为只在 [反馈规范](../specs/FEEDBACK_SPEC.md) 维护。

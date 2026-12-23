@@ -1,17 +1,17 @@
 ---
 kind: reference
-status: proposed
+status: active
 scope: project.measurement-history
 authority: supporting
 owner: ART Oscilloscope maintainers
 last_verified: "2026-12-23"
-applies_to: ART Oscilloscope local measurement history and offline replay plan
+applies_to: ART Oscilloscope local measurement history and offline replay requirements/design (first version implemented; contract in HISTORY_SPEC)
 source: project-maintained
 ---
 
 # 长期测量记录与独立回放方案
 
-本文记录已确认的产品需求和首版设计建议。功能尚未实现，当前能力见 [NOW](../current/NOW.md)，实施与验收跟踪见 [活跃待办](../status/ACTIVE_TODO.md)。现有浏览器内存趋势继续独立工作。
+本文记录已确认的产品需求和首版设计思路。首版已按[首版实现约定](MEASUREMENT_HISTORY_IMPLEMENTATION.md)落地，实际行为契约见 [历史记录规范](../specs/HISTORY_SPEC.md)，当前能力与验证边界见 [NOW](../current/NOW.md)，未完成事项见 [活跃待办](../status/ACTIVE_TODO.md)。2026-12-23 已在离线/临时目录/合成数据（含真实只读 viewer + Edge）完成首版定向验证；实机长期运行、真实负载/容量与现场验收尚未完成。本文保留需求与设计依据；与最终实现不一致处，以 [HISTORY_SPEC](../specs/HISTORY_SPEC.md) 与实际代码为准。现有浏览器内存趋势继续独立工作。
 
 ## 已确认的使用方式
 
@@ -47,7 +47,7 @@ source: project-maintained
 
 建议使用 SQLite，按 UTC 自然月分库，跨月批次按数据所属月份写入。每月保留解释本月数据所需的定义及月初有效的订阅、设定值和状态。默认保留历史，不自动删除或降低已存精度。
 
-按全天运行、每点约 100 字节估算，30 路约 **18.92 GB/年**，50 路约 **31.54 GB/年**（365 天，十进制 GB）。这是容量预算，实际用量受索引、事件、定义变更和临时日志影响。30 和 50 路是规划负载，不作为测量数量限制。
+按当前 schema version 1 的真实临时写入校准（5 秒点，1 小时采样 30 路 21,600 点 / 50 路 36,000 点，含主键与时间索引）约 **319 字节/统计点**；线性年估算 30 路约 **60.3 GB/年**、50 路约 **100.8 GB/年**（365 天，十进制 GB；约 56.1 / 93.9 GiB/年）。这是基于短时采样的容量预算，实际用量受事件、定义变更、WAL、磁盘块与临时日志影响；30 和 50 路是规划负载，不作为测量数量限制。校准入口见 `scripts/history_benchmark.py --calibrate-5s`，只写临时目录短时样本，不写整年。
 
 ### 怎样解释一个历史点
 

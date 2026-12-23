@@ -5,18 +5,18 @@ scope: development.environment
 authority: supporting
 owner: ART Oscilloscope maintainers
 last_verified: "2026-12-23"
-applies_to: codex/vue second-stage Windows environment, Python service + Vue, Qt removed
+applies_to: codex/vue Windows environment, Python service + Vue, Qt removed; local measurement history and independent read-only replay added
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
 
 # 环境、运行与验证
 
-在仓库根目录运行命令。依赖声明见 [技术栈](../project/TECH_STACK.md)，最新测试结果见 [NOW](../current/NOW.md)。当前 `codex/vue` 第二阶段是**独立 Python 服务 + Vue 3 前端**（无 Qt），已提供设备 test/retry 与故障提示、完整测量/Ratio/窗口/趋势/平台告警、反馈编辑与启动/显式配置恢复；实机验收、性能对照与发布收敛仍未完成，未关闭事项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)。
+在仓库根目录运行命令。依赖声明见 [技术栈](../project/TECH_STACK.md)，最新测试结果见 [NOW](../current/NOW.md)。当前 `codex/vue` 是**独立 Python 服务 + Vue 3 前端**（无 Qt），已提供设备 test/retry 与故障提示、完整测量/Ratio/窗口/趋势/平台告警、反馈编辑与启动/显式配置恢复，以及首版本地测量历史记录与独立只读回放（契约见 [历史记录规范](../specs/HISTORY_SPEC.md)）；实机验收、性能对照与发布收敛仍未完成，未关闭事项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)。
 
 ## 第二阶段可用操作
 
-1. 构建前端并启动服务（见下文“启动与停止”）。默认只监听回环，浏览器打开 `http://127.0.0.1:8000/`。**启动后设备为 `stopped`，不会自动应用 `device` 配置、打开 ART/模拟器或放行真实输出**。但产品入口 `scope.main` 默认会启动恢复已读取配置中的 `measurements` 与 `feedback_workers`（不打开设备、不等待帧；带真实目标的反馈任务保持暂停，无目标任务在模拟采集下可运行）。页面先只读读取 `/api/state`、`/api/config`、`/api/feedback` 并显示 `state.restore`；不发送写请求。`ScopeApplication(restore_config_on_start=False)` 默认不恢复，由测试/嵌入调用方显式开启。
+1. 构建前端并启动服务（见下文“启动与停止”）。默认只监听回环，浏览器打开 `http://127.0.0.1:8000/`。**普通启动后设备为 `stopped`，不会自动应用 `device` 配置、打开 ART/模拟器或放行真实输出**。`start_mock.bat` 使用下文的独立 30 路演示，自动启动模拟采集。产品入口 `scope.main` 默认会启动恢复已读取配置中的 `measurements` 与 `feedback_workers`（不打开设备、不等待帧；带真实目标的反馈任务保持暂停，无目标任务在模拟采集下可运行）。页面先只读读取 `/api/state`、`/api/config`、`/api/feedback` 并显示 `state.restore`；不发送写请求。`ScopeApplication(restore_config_on_start=False)` 默认不恢复，由测试/嵌入调用方显式开启。
 2. 在设备表单查看/编辑设备参数（设备名、AI 通道、采样率、每帧点数、连续/有限模式等）。三个写操作语义不同：**应用配置到设备**（`POST /api/device/apply`；只有 `ok:true` 且 `outcome=applied` 表示请求的配置启动成功，进入 `simulating` 或 ART `healthy`）；**测试硬件通讯**（`POST /api/device/test`，使用当前草稿提交 action=test；只有 `ok:true` 且 `outcome=test_passed` 表示测试通过，不提交配置、不改变设备代次/`config_revision`；`--mock` 返回 `mock`、ok=false，不伪报通过）；**重试连接**（`POST /api/device/retry`，body `{}`；核心只用最后已生效配置，不读取页面草稿；仅故障/可恢复上下文接收，`--mock` 返回 `mock`，非故障上下文 `invalid`；不是暂停/继续）。三者等待回执时显示请求编号；超时/断网返回结果未知，页面重读状态，不自动重试。
 3. 故障时页面显示非模态故障区域（`incident_id`、message、日志提示、人工重试/测试入口）；同一 `incident_id` 不重复提示或刷屏，新故障可再次提示，状态刷新/新帧不会消除故障。`device.state`/`message`/`requires_attention` 是权威依据，不以“没有波形”推断健康或故障。
 4. 波形由同源 WebSocket `/api/stream` 显示。选择 0–3 个可见通道（最多 4 路、约 2,000 点、最高 10 Hz）；页面按设备代次/测量版本过滤旧数据。标量测量在画布显示半透明窗口/边界/题注，与测量行使用同一固定通道色；点击行或标注选择 tag，选中不改变缩放，定位按钮/双击另行缩放；“窗口锁定”默认开启，选中草稿标量行后解锁才可拖动边界/整体或改起止数字，松开/编辑结束只提交一次完整有效快照；支持滚轮缩放、拖拽平移与恢复默认视野。隐藏通道在选中时临时显示。
@@ -64,25 +64,32 @@ npm ci
 npm run typecheck
 npm run build
 cd ..
-# 模拟模式（推荐先验证；不会连接 ART 或放行真实反馈输出）
+# 普通模拟使用已有配置，等待手动应用。要直接查看 30 路演示，请改用 .\start_mock.bat
 & .\.venv\Scripts\python.exe -m scope.main --mock
 # 实际 ART 模式（省略 --mock；只有显式 apply 才会尝试打开 ART）
 & .\.venv\Scripts\python.exe -m scope.main
 ```
 
-也可运行 `start_mock.bat` / `start.bat`（均使用 `.venv\Scripts\python.exe` 且不再依赖 Qt）、或根 `main.py`（只转发 `scope.main`）。`scope.main` 选项：
+双击 [start_mock.bat](../../start_mock.bat) 可直接打开 30 路演示服务，等同于 `.\.venv\Scripts\python.exe -X utf8 main.py --mock --demo-30`。在浏览器访问 [本机页面](http://127.0.0.1:8000/)，在“反馈监控”查看“运行 30 / 30”。若端口已占用，可运行 `.\start_mock.bat --port 8001` 并打开对应端口。停止服务用 Ctrl+C。
+
+- 每次演示都会生成独立临时配置，启动和网页保存均不读写实验配置。正常退出后演示草稿和临时诊断日志清除。想沿用已有配置和保存修改时，使用单独的 `--mock`。
+- 演示使用 16 个模拟采集通道、60 kSa/s、每帧 12,000 点。30 个任务各订阅一项测量（28 个电压窗口和 2 个比值），都执行 PID 计算，无输出目标。可从 `w0` 定位到 `m18` 的 CH5、96–103 ms，从 `w29` 查看比值的两个来源。偏离和波动由模拟信号产生，观察线与真实界面一致。该场景不模拟执行器回写或闭环锁定效果。
+- 任务恢复完成后，程序另行提交一次模拟采集命令。恢复失败、应用失败或等待超时会停止本次演示，请查看启动窗口的错误信息。演示不启动 RPyC 或历史记录器。
+
+硬件模式可运行 `start.bat`。根目录的 `main.py` 转发 `scope.main`，支持以下选项。
 
 - `--mock`：显式模拟模式。`apply` 只启动模拟器，绝不构造 ART；`test`/`retry` 仍被拒绝（返回 `mock`，不伪报通过）。
+- `--demo-30` 需与 `--mock` 一起使用，单独传入时在启动服务前拒绝。
 - `--host`：HTTP 监听地址，仅允许回环（`127.0.0.1`、`::1` 或 `localhost`，后者规范化为 `127.0.0.1`）；非回环会在启动前被拒绝。默认 `127.0.0.1`。
 - `--port`：HTTP 端口，默认 `8000`，允许 `0` 由系统分配。
 - `--no-rpyc`：关闭默认开启的入站 RPyC 反馈设定值服务。
 - `--rpyc-host` / `--rpyc-port`：入站 RPyC 监听，默认 `127.0.0.1:18864`。
 
-导入 `scope.main`/`scope.application`/`scope.web` 不会启动服务。`scope.main` 以 `restore_config_on_start=True` 构造 `ScopeApplication` 并让 Web 共用同一 `SettingsStore`；`ScopeApplication` 构造默认 `False`（不读取真实 `~/.digital_scope`，由测试/嵌入调用方显式开启）。产品入口启动时只恢复配置中的 `measurements` 与 `feedback_workers`（不应用 device、不打开设备、不等待帧）；`restore` 阶段经 `GET /api/state` 暴露，前端在 `applying_*` 期间有限轮询至终态。正常退出（Ctrl+C）在 `finally` 中调用 `ScopeApplication.stop()`，先取消未完成恢复，再关闭命令入口；退出后新命令收到 `shutdown` 回执，设备线程完成关闭，后台线程退出。不能用进程退出或超时证明驱动资源已释放，见下文“硬件错误与人工处理”。
+导入 `scope.main`/`scope.application`/`scope.web` 不会启动服务。普通入口 `scope.main` 以 `restore_config_on_start=True` 构造 `ScopeApplication` 并让 Web 共用同一 `SettingsStore`；`ScopeApplication` 构造默认 `False`（不读取真实 `~/.digital_scope`，由测试/嵌入调用方显式开启）。普通入口启动时只恢复配置中的 `measurements` 与 `feedback_workers`（不应用 device、不打开设备、不等待帧）；`restore` 阶段经 `GET /api/state` 暴露，前端在 `applying_*` 期间有限轮询至终态。正常退出（Ctrl+C）在 `finally` 中调用 `ScopeApplication.stop()`，先取消未完成恢复，再关闭命令入口；退出后新命令收到 `shutdown` 回执，设备线程完成关闭，后台线程退出。不能用进程退出或超时证明驱动资源已释放，见下文“硬件错误与人工处理”。
 
 ## 设备配置、应用与查看
 
-1. 页面初始为未采集状态；设备表单是草稿，运行配置摘要来自 `device.status` 的 `active`/`generation`/`config_revision`，两者分开展示。启动时不会用用户/默认草案偷偷应用硬件。
+1. 普通启动的页面初始为未采集状态；设备表单是草稿，运行配置摘要来自 `device.status` 的 `active`/`generation`/`config_revision`，两者分开展示。启动时不会用用户/默认草案偷偷应用硬件。
 2. 显式点击“应用配置到设备”后，`scope/web.py` 严格校验 7 个 `art_params` 与 10 个 `DeviceConfig` 字段并提交 `ConfigControl`。队列满、参数非法、关闭/不可用或业务失败分别是明确回执；HTTP 200 `ok:true` 仅对应 `applied`。等待期间超时返回 504 `outcome=unknown`，核心命令仍继续，客户端应重读 `/api/state`，不要自动重试。
 3. 成功应用会中断并重建采集会话（设备换代）；`config_revision` 只在成功应用新配置时递增。应用回执只证明驱动接受启动，不证明已有有效帧或硬件读回一致。首帧/故障恢复证据仍由 `device.status` 和日志判断。
 4. 显式 `--mock` 应用只启动 `SimulatorDevice`，不构造 ART；真实模式失败不会回退模拟器。硬件故障时 `DeviceManager` 仍按既有策略在设备线程最多自动恢复一次（见下节），只有当前恢复会话的有效帧才恢复健康；恢复后真实反馈仍需在反馈面板人工确认 `resume` 且核心许可成立。
@@ -102,7 +109,7 @@ cd ..
 1. `GET /api/config` 只读取草稿：用户文件存在时优先用户；用户文件缺失才读项目默认 `config/default_config.json`；用户文件缺少 `feedback_workers` 键时仅该段回退项目默认；显式 `"feedback_workers": []` 保留为空（不恢复项目默认任务）。读取不创建用户目录/文件、不应用硬件或测量。
 2. 旧格式 `channels/device/measurements/feedback_workers` 可直接读写；未编辑字段、未知额外字段和展示字段原样保留。用户配置默认位于 `~/.digital_scope/config.json`（测试必须注入临时路径，不触碰真实用户目录）。
 3. `PUT /api/config` 验证并原子保存完整草稿：临时文件 + fsync + 替换，覆盖前把旧文件保留为 `<user_path>.bak`；校验失败返回 400 且不改文件，写盘失败返回 500 且旧文件保持不变。保存不触发设备/测量/反馈应用。
-4. 重启服务（产品入口）默认自动恢复配置中的 `measurements` 与 `feedback_workers`：先提交完整测量快照，只有 `applied` 且取得实际 revision 后才以该 revision 提交反馈 `load_batch`；不应用 `device`、不打开设备、不等待帧；带真实目标的 worker 保持暂停、不创建 sender，直到人工放行；`feedback_workers` 缺失时不提交批次、显式 `[]` 清空任务。`ScopeApplication(restore_config_on_start=False)` 默认不恢复。页面显示 `state.restore` 阶段/结果；`applying_*` 期间 250 ms 有限轮询（最多约 60 次/15 s）直到终态或耗尽。恢复完成后仍需显式应用设备配置；真实输出仍需人工 `resume`。
+4. 重启普通服务默认自动恢复配置中的 `measurements` 与 `feedback_workers`：先提交完整测量快照，只有 `applied` 且取得实际 revision 后才以该 revision 提交反馈 `load_batch`；不应用 `device`、不打开设备、不等待帧；带真实目标的 worker 保持暂停、不创建 sender，直到人工放行；`feedback_workers` 缺失时不提交批次、显式 `[]` 清空任务。`ScopeApplication(restore_config_on_start=False)` 默认不恢复。页面显示 `state.restore` 阶段/结果；`applying_*` 期间 250 ms 有限轮询（最多约 60 次/15 s）直到终态或耗尽。普通启动恢复完成后仍需显式应用设备配置；真实输出仍需人工 `resume`。
 5. 显式“应用当前草稿的测量与反馈”调用 `POST /api/config/restore`（`{config: 当前完整草稿文档, restore_feedback: true}`）：不写文件、不应用 device；返回 `{ok, restore_id, outcome, message, measurement_revision, measurement, feedback}`。只有 `ok:true` 且 `outcome=applied` 显示恢复完成；`measurement applied` 但 `feedback_failed` 分开显示“测量已生效、反馈未恢复”；`cancelled`/`measurement_*`/未知明确提示，未知不自动重试。恢复与新的手动反馈操作会按后端语义取消未投递旧恢复；别在恢复 pending 时并发提交反馈写操作。
 6. 没有浏览器文件选择/另存为对话框，也没有“导出到专用验收路径”的界面；ART 验收所需专用 JSON 请复制/编辑项目默认配置或已保存草稿到证据目录（见 [ART 验收](ART_ACCEPTANCE.md)），不要把原始用户配置或敏感信息提交到仓库。
 
@@ -142,19 +149,78 @@ Mean 的 `plateau_check`/`plateau_abs_v`/`plateau_rel` 仍由 `MeasurementProces
 
 默认监听 `127.0.0.1:18864`、默认只读；写入需令牌与 worker 范围，跨主机需双向 TLS，`--no-rpyc` 可关闭，`--rpyc-host`/`--rpyc-port` 可调整。该服务与 Web 反馈编辑/启动恢复共用 `FeedbackControl`；`scope.main` 启动默认恢复配置中的反馈任务，Web 反馈面板也可新增/编辑/暂停/恢复/移除（均经共享 Control）。启动/显式恢复的真实目标任务保持暂停、不创建 sender；健康 ART 上经控制面直接新增的真实目标按核心既有规则运行。RPyC 查询/修改的是 Manager 当前任务；关闭/写入语义与错误表见 [远程反馈控制指南](FEEDBACK_RPYC.md)。
 
+## 长期测量记录与独立回放
+
+后台记录与独立回放是首版独立能力，契约见 [历史记录规范](../specs/HISTORY_SPEC.md)，需求与容量估算见[方案](../project/MEASUREMENT_HISTORY_PLAN.md)。下面的验证均使用临时配置、临时目录与合成数据，不写 `~/.digital_scope` 或现场历史库；本页不声明实机长期运行或性能验收。
+
+### 配置 history
+
+在 `SettingsStore` 使用的本地 JSON（默认用户配置 `~/.digital_scope/config.json`，项目默认 `config/default_config.json`）中加入顶层 `history`：
+
+```json
+{
+  "history": {
+    "enabled": true,
+    "directory": "D:/OscilloscopeHistory",
+    "interval_seconds": 5,
+    "flush_interval_seconds": 600
+  }
+}
+```
+
+- `enabled` 缺省 `true`；`directory` 缺省 `~/.digital_scope/history`；`interval_seconds` 与 `flush_interval_seconds` 缺省 `5` 与 `600` 秒。周期为有限正数并限制支持范围（`interval_seconds` 0.05–3600 秒、`flush_interval_seconds` 0.02–86400 秒），可小数、不必整除；`bool` 不算数字。`enabled` 非布尔、`directory` 为空/非字符串、周期非正/非有限或超出范围是配置错误。
+- 产品入口 `python -m scope.main` 启动时读取一次配置并传给 `ScopeApplication`；读取失败时**只禁用记录并记录日志**，服务照常启动（启动恢复仍按既有规则报告配置失败）。`ScopeApplication` 未收到显式 `history_config` 时默认禁用，不读取真实 `~/.digital_scope`。
+- **`--mock` 不记录**：即使配置 `enabled:true` 也不构造记录器、不创建目录/库、不接收运行中的模拟来源事件；`GET /api/state.history` 返回 `enabled:false, reason:"mock"`。启用记录本身不启动采集、不应用配置、不放行输出；浏览器关闭或刷新不影响记录。
+- `GET /api/state` 的 `history`（加性字段）报告 `enabled/reason/running/directory/interval_seconds/flush_interval_seconds/last_commit_utc/last_attempt_utc/last_error/consecutive_failures/pending_records/pending_since_utc/unsaved_from_utc/unsaved_to_utc/lost_records/lost_from_utc/lost_to_utc/records_written/batches_written`。禁用 `reason` 可为 `mock`/`disabled`/`not_configured`/`config_error`。记录器失败只体现在该状态与日志，不改变设备/测量/反馈许可。
+- 数据目录必须可写；按 UTC 自然月创建 `history-YYYYMM.db`（写入时伴随 SQLite WAL/SHM 临时文件），写入使用 WAL + `synchronous=FULL`。正常运行时最近一个未提交周期暂不在库内（默认最长约 10 分钟）；正常退出会封存尾段并限时提交，异常断电可能丢失上次成功提交后的缓存。
+- 容量提示：按当前 schema version 1 的临时真实写入校准（30/50 路 5 秒点 1 小时采样，含主键与时间索引）约 **319 字节/统计点**；线性年估算 30 路约 **60.3 GB/年**、50 路约 **100.8 GB/年**（十进制 GB；约 56.1/93.9 GiB；实际用量受事件、定义变更、WAL、磁盘块与临时日志影响；30/50 路是规划负载，不是测量数量上限）。`scripts/history_benchmark.py --calibrate-5s` 只写短时临时样本并在退出前清理，不是长期容量验收。首版**不自动清理、不降采样落库、不自动迁移 schema**；请自行监控磁盘并规划保留期，不要在记录运行中直接删除打开中的月库。
+- 记录内容：每路生效标量/Ratio 的区间均值、总体标准差、min/max 及时间、有效/无效计数、质量原因与缺口标记；定义版本快照、反馈 Worker 状态/设定值/目标区间、设备故障/恢复事件与缺口。不记录原始波形、逐次 PID 或输出指令；状态快照不是完整指令审计，不能据此推断设备健康或许可。
+
+### 独立启动回放
+
+回放是**独立只读进程**，不启动示波器、设备、反馈、RPyC 或实时 Web，也不访问记录器内存；实时服务运行或关闭时都可使用。先在 `frontend/` 执行 `npm run build`（同时产出 `index.html` 与 `history.html`；缺 `frontend/dist/history.html` 时查看器启动前明确失败），再在仓库根运行：
+
+```powershell
+# 指定历史目录（推荐先用临时库验证；未给 --directory 时只读读取配置中的 history 目录）
+& .\.venv\Scripts\python.exe -m scope.history_viewer --directory D:\OscilloscopeHistory --host 127.0.0.1 --port 8001
+# 需要时可用 --static-dir 指定其他构建目录（默认仓库 frontend/dist，必须含 history.html）
+# 浏览器打开 http://127.0.0.1:8001/
+```
+
+- 未给 `--directory` 时只读读取配置（`SettingsStore` 用户优先/默认回退）中的 `history.directory`，未写该键时用 `~/.digital_scope/history`；配置损坏或 `history` 字段非法时查看器明确失败并返回非零，不静默换目录。查看器只监听回环地址（非回环被拒绝），默认 `127.0.0.1:8001`（`--port 0` 由系统分配）；只提供只读 GET 与静态 `/`、`history.html`、`/assets/*`，写方法返回 405。错误 JSON 为 `{"ok":false,"error_code":"…","message":"…"}`。
+- 只读取已提交数据：页面显示“只读 · 只显示已提交数据”、最后提交时间与浏览器显示时区；刷新重新读取，不请求强制 flush。记录器**仍在运行**时也可读取已提交数据（无需停止记录器或强制提交），后续提交在刷新/重新查询后可见。目录不存在按空历史显示，不创建目录；未提交的最近区间暂不可见属正常现象。
+- 页面支持时间范围（快捷/自定义）、跨月、多路选择、共享 x 轴缩放/平移、游标、均值/min–max 包络/±1σ、目标线、反馈状态、故障与缺口、定义查看、选区统计与 CSV 导出。缺口/定义/分段变化处断线，不补值。
+- 回放页面不请求 `/api/state`、`/api/feedback`、`/api/stream`，不发送写请求；不能控制实时设备或反馈，也不修改历史库。
+- 浏览器级回放检查由 `cd frontend; npm run test:history`（即 `node scripts/history.mjs`，真实 Edge/Chrome 无头，合成/隔离数据）与 `node frontend/scripts/history-e2e.mjs --dist frontend/dist`（真实只读 viewer 子进程 + 独立跨月 SQLite 夹具 + 构建产物 + Edge）执行；与实时页面 `npm run smoke` 分开，具体结果只在 [NOW](../current/NOW.md) 维护。`npm run build` 会同时产出 `index.html` 与 `history.html`（历史入口资源为 `assets/history-*`，共享 chunk 与实时入口保持 `assets/index-*`）；同步 `frontend/dist` 时须整包同步（新 `index.html` 引用新的 `index-*` 共享 chunk）。
+
+### 故障排查（历史与回放）
+
+| 现象 | 核对与处理 |
+| --- | --- |
+| `state.history.enabled=false` | 看 `reason`：`mock` 表示模拟模式按设计不记录；`disabled` 表示配置 `enabled=false`；`not_configured` 表示未显式配置（嵌入/测试调用）；`config_error` 表示 `history` 配置非法或读取失败，查服务日志与配置字段类型后重启服务；`start_failed` 表示记录器构造/启动失败，查 `last_error` 与服务日志（实时服务仍会继续运行） |
+| 没有最新数据/回放为空 | 先看 `state.history.running` 与 `last_commit_utc`。未到 `flush_interval_seconds`（默认 600 秒）的区间只在内存中，正常退出或定时提交后才可回放；`--mock` 永不记录；确认打开的是正确 `directory`，且查看器与记录器读取同一目录 |
+| `last_error` 非空、`consecutive_failures` 增加 | 多为磁盘满、目录无权限、库被占用/只读或文件损坏；查 `unsaved_from_utc/unsaved_to_utc` 与 `lost_records/lost_from_utc/lost_to_utc` 判断丢失范围。写入失败有界重试并丢弃该批，不会阻塞实时采集/反馈；排除磁盘/权限后新批次会继续尝试。不要手动改写打开中的库 |
+| 实时功能正常但记录线程退出/状态 `running:false` | 记录器异常只进入 `last_error` 与日志；检查日志后重启服务。历史失败不应改变设备/测量/反馈状态，也不应作为输出许可依据 |
+| 回放打开失败/页面空白 | 确认 `frontend/dist/history.html` 已构建、端口为回环且未被占用；`--directory` 指向记录器实际写入目录（或配置中的目录）；目录可不存在（显示空历史），但不可为非目录路径。CSV 超限或 `series` 极端不可合并点/缺口/反馈/设备事件超限返回 413（`export_too_large`/`result_too_large`），请缩小范围或减少测量项；库正被写入锁住，或干净 WAL 读取期间检测到并发提交时可能短暂 503 `history_busy`，稍后重试；`history_corrupt`/`history_schema_*` 表示库损坏或 schema 不兼容（500），不要手改库，按页面提示与日志核对 |
+| 回放显示的时间与本地时间不一致 | 库以 UTC 保存，页面按浏览器时区显示并标注；查询参数需带时区（`Z` 或偏移），返回值为 UTC `...Z`；跨月以 UTC 自然月分库 |
+| 曲线在定义变化/故障/断流处断开 | 预期行为：定义/分段/会话变化、缺口或无效区间不连续，不跨段合并、不重填上次读数；放大可查看原始区间统计点 |
+
+离线验证使用项目 `.venv` 与临时目录：`--group history` 覆盖记录核心、只读查询、运行时集成与独立验收；与 `application`/`web`/`config`/`tooling` 的相邻边界按需补跑。任何自动化验证不得连接真实 ART/反馈目标，不得写 `~/.digital_scope` 或现场历史库。
+
 ## 测试
 
-后续修改优先按[功能分类与影响映射](REGRESSION_TESTS.md#功能分类与定向入口)选择组、文件或节点。运行器设置独立临时目录、asyncio 调试、`RuntimeWarning` 升级为错误，拒绝加载实际 artdaq、非回环连接与监听，结束时检查设备/测量/异步服务/模拟器/反馈 RPyC 运行线程；**不再设置离屏 Qt**。
+后续修改优先按[功能分类与影响映射](REGRESSION_TESTS.md#功能分类与定向入口)选择组、文件或节点。运行器设置独立临时目录、asyncio 调试、`RuntimeWarning` 升级为错误，拒绝加载实际 artdaq、非回环连接与监听，结束时检查设备/测量/异步服务/模拟器/反馈 RPyC/历史记录与写盘运行线程；**不再设置离屏 Qt**。
 
 ```powershell
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --list
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group application
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group web
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group phase2
+& .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group history
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests tests/test_dac_sender.py
 ```
 
-`phase2` 分类包含 `tests/test_phase2_web.py`（设备 test/retry、反馈 Web 路由/回执/超时/鉴权、批量与恢复安全）与 `tests/test_phase2_restore.py`（启动/显式恢复、取消与旧恢复竞争、真实目标暂停）。浏览器闭环由 `frontend/README.md` 的 `npm run smoke` 使用真实 Edge/Chrome 与隔离 mock 服务验证，不等同于 Python 离线测试或实机验收。
+`phase2` 分类包含 `tests/test_phase2_web.py`（设备 test/retry、反馈 Web 路由/回执/超时/鉴权、批量与恢复安全）与 `tests/test_phase2_restore.py`（启动/显式恢复、取消与旧恢复竞争、真实目标暂停）。`history` 分类包含 `tests/test_history_recorder.py`（记录核心与配置/统计/缺口/分段/跨月/故障隔离）、`tests/test_history_viewer.py`（只读查询/API/加权合并/CSV/错误）、`tests/test_history_integration.py`（`ScopeApplication`/`scope.main`/Web 集成、mock 零写入、线程退出）与 `tests/test_history_e2e.py`（独立验收：真实 recorder+writer+viewer 端到端、跨月、重启/缺口、只读与独立数值参考）；职责与边界见[回归测试职责](REGRESSION_TESTS.md)。浏览器闭环由 `frontend/README.md` 的 `npm run smoke`（实时页面）与 `frontend/scripts/history.mjs`（独立回放页面）使用真实 Edge/Chrome 验证，不等同于 Python 离线测试或实机验收。
 
 无范围参数会报错。**全量回归必须先说明理由、范围及耗时/成本，并取得用户明确授权。** 经授权才使用 `--full`；该范围已包含端到端。`--e2e` 对应 `e2e-web` + `e2e-art`，仅用于应用流程相关的端到端子集，亦可指定具体 E2E 文件/节点。不能通过裸 pytest 或分批跑完全部组变相全量。详见[授权规则](REGRESSION_TESTS.md#全量回归授权)。实机采集须另按 [ART 验收指南](ART_ACCEPTANCE.md) 准备配置和证据路径。
 

@@ -8,7 +8,7 @@
 - **实收**来自 Worker 的 `last_value`。偏离取近 60 秒有效测量显示点的均值减去设定值，σ 是这些点的总体标准差。前者看长期偏高或偏低，后者能发现均值接近目标时的振荡。一个点不显示 σ。初始观察线取 10 mV 和 3 mV，设为 0 可分别关闭，仅标记运行中且有至少两个样本的电压项。比值无单位。提示只辅助观察，不能判定锁定、联动输出或修改 PID。
 - **趋势**可选最近 1、4、8 小时，观察时间不足时先展开已有时段。长图显示均值、最小至最大范围和当时目标。悬停查看某一分钟，点选固定后右图按秒展开，点“回到最新”返回近 60 秒。时间取本页收到有效测量的时刻，历史仅驻留当前标签页内存，刷新清空，离线时段不会补录。设备换代、测量定义变化或任务改绑时清理受影响的记录。
 - **波形诊断**按生效测量 tag 联动主图、两块固定小屏、一块预览屏、测量行和订阅任务。普通切页保留视野，“定位波形”才缩放到标量窗口。以默认配置为例，选 `w0` 可到 `m18` 的 CH5、96–103 ms。从右下角反馈任务返回反馈监控会保留该任务。多任务订阅同一测量时可切换，Ratio 同时关联分子、分母所在通道。
-- **查电压**可输入 `35 ms`、`CH5 31-39 ms`、标签或 Worker 编号。主图单击固定时间，拖动查询区间，重叠窗口按通道和标签列出。读数取当前波形显示点的最近值或区间极值，显示流经过抽取，结果带 ≈。历史分钟只回看测量趋势，主示波器始终显示当前帧。
+- **查电压**可输入 `35 ms`、`CH5 31-39 ms`、标签或 Worker 编号。主图单击固定时间，拖动查询区间，重叠窗口按通道和标签列出。读数取当前波形显示点的最近值或区间极值，显示流经过抽取，结果带 ≈。时间、电压和清除键分列显示，同一查询下实时读数更新时，匹配窗口的按钮保持原位。历史分钟只回看测量趋势，主示波器始终显示当前帧。
 - 页眉左侧的两个主视图与四个工具入口相邻，右端可切换陶白色和石墨色。打开工具页后，左上的返回键会标明原来的主视图。切页重新锁定窗口，不会自动提交草稿或放行输出。
 
 ### 桌面工具页
@@ -247,3 +247,89 @@ npm run smoke          # 或 node scripts/smoke.mjs [--headed] [--clean]
 - 轮询仅在 `state.restore.phase` 为 `applying_*` 时以 250 ms 运行，最多约 60 次/15 s；耗尽显示提示并可手动刷新，不自动重试恢复；WS 不单独推送恢复阶段。浏览器 smoke 未注入启动恢复 `failed`/`cancelled` 与轮询 60 次耗尽路径（后端失败/损坏配置由 `test_phase2_restore` 覆盖，轮询逻辑在 store/组件中），不据此声明这些 UI 路径已浏览器实测。
 - 趋势与平台告警仅浏览器内存显示，刷新即清空，不持久化、不作为验收证据。
 - `frontend/dist/` 已由根 `.gitignore` 的 `!frontend/dist/` 规则纳入版本管理；`frontend/node_modules/` 忽略。若清理/克隆后 `dist` 缺失，重新执行 `npm ci && npm run build` 即可（`scope/web.py` 缺构建资源会在启动前明确失败）。
+
+## 独立回放（测量历史）
+
+`history.html` 是独立只读回放入口，由 `python -m scope.history_viewer` 同源托管（只允许回环监听；默认静态目录 `frontend/dist`，启动前要求存在 `history.html`）。它只读取已提交到本地历史库的数据，**不导入实时 `store.ts`/WebSocket/写操作，不请求 `/api/state`、`/api/feedback`、`/api/stream`、`/api/config` 或任何写接口**，只调用 `/api/history/meta|items|series|summary|export.csv` 五个只读 GET。无需启动实时示波器、设备或反馈任务即可使用；最后提交之后的最近区间不可见（页面不读取记录器内存、不请求强制 flush）。
+
+### 入口、多入口构建与脚本
+
+- `vite.config.ts` 改为多入口：`index`（实时控制台，行为不变）与 `history`（独立回放）。实时入口与共享 chunk 继续使用 `index-*` 产物命名，既有 `scripts/desktop.mjs` 的 `/assets/index-*` 路由与断言保持不变；回放入口产物为 `history.html` + `assets/history-*.js|css`。两个入口不共享运行时状态（仅共用 Vue 运行时 chunk）。**同步到 `frontend/dist` 时须整包同步**：除 `history.html` 与 `history-*` 资源外，新的 `index.html` 会引用新的 `index-*.js` 入口与共享 chunk，不能只拷 `history.*`。
+- 独立临时构建（不清空/覆盖现有 `frontend/dist`）：
+
+```powershell
+cd frontend
+npm run typecheck
+npm run build -- --outDir C:\Temp\scope-history-dist   # 生成 history.html + index.html + assets/*
+$env:HISTORY_DIST='C:\Temp\scope-history-dist'
+node scripts/history.mjs                               # 或 npm run test:history；也可 --dist <目录> 或 SCOPE_BROWSER 指定浏览器
+```
+
+- 由真实查看器托管（示例；`--directory` 指向临时历史库，不写真实用户配置）：
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m scope.history_viewer --directory <临时历史库目录> --static-dir <构建目录> --port 8001
+# 浏览器打开 http://127.0.0.1:8001/history.html
+```
+
+- 新增 npm script：`"test:history": "node scripts/history.mjs"`。`history.mjs` 缺省使用 `frontend/dist`（需已由 lead 同步含 `history.html` 的构建），也支持 `HISTORY_DIST` 环境变量或 `--dist <目录>` 指向独立构建目录。
+
+### 页面能力
+
+- **只读语义**：页眉标注“只读 · 只显示已提交数据”，显示最后提交时间（本地 + UTC）、显示时区（如 `Asia/Shanghai (UTC+08:00)`）、服务端记录时区、可用历史库月份与“刷新”。刷新只重新读取 meta/items/series（重新锚定快捷范围），不请求强制提交、不发送写请求；只读说明明确“不访问实时示波器、设备或反馈”。空历史（`latest_committed_utc=null`）有明确空态、原因与刷新按钮，不渲染误导性图表。
+- **时间范围**：快捷 1 小时 / 6 小时 / 24 小时 / 3 天 / 7 天 / 30 天（终点为最后提交时间，默认最近 24 小时，保证默认视图覆盖已提交数据）与自定义本地时间（`datetime-local`，跨月自动查询）；`from>=to` 或缺失时给出行内错误且不发请求；历史库月份列表与“跨月自动查询”提示。
+- **测量多选**：从 `/api/history/items` 获取当前范围有统计的 tag，默认自动选前 3 路；支持搜索筛选、全选（筛选结果）、清空、最多 64 路；无数据/无选择分别给明确提示。
+- **多图共享 x 轴**：每路独立图，共享同一视野。滚轮在指针位置缩放、放大/缩小按钮、左移/右移按钮、Shift+拖拽或中键拖动平移、重置视野；键盘支持 `←/→` 移动固定游标（按统计边界步进）、`Shift+←/→` 平移、`+/-` 缩放、`0` 重置、`Home/End`、`Esc` 清除选区或取消固定。缩放/平移后按新视图范围重新读取 `/api/history/series`（每路 `max_points=1200`）；放大到足够小后重新读取原始 5 秒统计点（`merged_count=1`），合并显示时在图上与图注说明。
+- **每图绘制**：均值线、min–max 包络、±1σ 带（总体标准差）、按 Worker 分段的设定值目标线（虚线；目标或状态变化按段切换，颜色与事件面板 Worker 对应）、反馈状态带（每 Worker 一行：运行中/已暂停/空闲）、设备故障区间与故障/恢复标记、定义变化与分段/会话变化边界断线、缺口图带（同一区间的采集中断+无样本合并为一条，窄缺口至少给出可见标记）、无效/无有效样本底边标记与底边短线。统计点只在同一 `(session_id, tag_version, revision, segment_id)`、无 `gap_flags`、均有有效均值且区间连续时连线；不跨定义/分段/缺口连成直线，也不重复填入上次读数。
+- **缺口图例**：固定列出 6 类缺口（队列丢弃、序号缺口、采集中断、无样本区间、未知定义、时钟跳变）及当前视图所选数据中的计数（优先按缺口记录计，避免重复计数）；附曲线/包络/σ/目标/故障/断线/无效等图例与断线规则说明。
+- **游标（悬停/固定）**：悬停实时显示本地时间、UTC 时间、设备状态（最近生效事件，不推断）、每路统计点（均值、±1σ、min–max、统计区间、合并点数、有效/无效样本、版本/revision/分段、缺口/质量提示）及反馈（Worker、状态、目标、暂停原因、链路）。单击图面固定游标（鼠标移开不变；Esc 或“取消固定”解除），键盘方向键同样移动固定游标；游标晚于最后提交时间时明确提示数据尚未提交、不可见。
+- **生效定义**：按游标时刻（悬停或固定）显示每路生效定义不可变快照——特征、通道（标量 `CHn`）与窗口 ms、Ratio 分子/分母来源（并解析可得的名称）、平台检查、版本与 revision、应用会话、有效区间（`至今` 表示未关闭）、观察时间、语义；同时列出视图内出现过的所有定义版本并高亮当前生效版本（含 `session_id` 区分；不只看最新版本）。该时刻无定义时明确“无生效定义”，不猜测、不套用最新版本。
+- **选区统计**：在图上拖拽（位移 >4px）或“以游标为选区起点 → 用键盘/点击移动游标 → 设为选区终点并统计”调用 `/api/history/summary`（服务端对原始统计行加权，不使用显示合并点）；显示每路有效/无效样本数、原始统计行数/不完整行数、均值、总体标准差 σ、最小值/最大值及采集时间、数据跨度；列出与选区有交集的涉及定义（跨定义版本均列出）；可清除选区。选区/统计加载、失败与重试均有状态。
+- **CSV 导出**：`<a href="/api/history/export.csv?...">` 带 `download` 文件名；有选区时导出选区，否则导出当前查询范围；导出所选路与原始统计点（不按显示合并）。点击优先 `fetch` 读取附件（能显示超限 413 等错误），成功后经 Blob 触发下载并优先采用服务端 `Content-Disposition` 文件名；失败不会离开回放页。
+- **错误与空态**：meta 首次失败（错误页 + 重试）、刷新 meta 失败（保留上次内容 + 横幅）、items/series/summary 失败（行内/面板错误 + 重试）、CSV 超限/`series` 极端不可合并或辅助事件超限错误（413 `export_too_large` / `result_too_large` 文案提示缩小范围或减少测量项）、范围无数据、未选测量、加载中、序列请求过期响应丢弃（AbortController + 序列号）；不把失败结果伪装成空数据或旧数据。
+- **主题与桌面**：陶白/石墨两套语义色（仅页面内存，不持久化，不写 localStorage）；1440×900、1280×720、1920×1080 实测无横向溢出；独立 CSS（`src/history/style.css`），不加载实时 `style.css`/`desktop.css`；键盘焦点可见、`prefers-reduced-motion` 下不播放旋转动画。
+
+### 接口使用与契约说明
+
+| 接口 | 使用方式 |
+| --- | --- |
+| `GET /api/history/meta` | 首屏与“刷新”；展示最后提交、时区、历史库月份、空历史判定；默认 24h 以 `latest_committed_utc` 为终点。 |
+| `GET /api/history/items?from&to` | 查询范围变化/刷新时获取可选测量；多选默认前 3 路；失败可重试。 |
+| `GET /api/history/series?from&to&tags&max_points=1200` | 当前视图范围 + 所选 tags；返回 items（definitions/points/gaps）、feedback、device_events；视图变化重取。 |
+| `GET /api/history/summary?from&to&tags` | 仅拖拽/键盘设置选区后调用；显示加权计数/均值/总体σ/极值及时间。 |
+| `GET /api/history/export.csv?from&to&tags` | CSV 链接 href + 点击 fetch 下载；有选区用选区，否则查询范围。 |
+
+- 所有请求为同源只读 GET；不携带写 token、不读取 `scope_session`、不调用实时接口、不建立 WebSocket、不自动重试写或 POST 任何内容。
+- **定义/断线身份**：`definitions` 与 `points` 均含 `session_id`（B 已按此输出）；前端以 `session_id + tag_version`（同时在断线判断中比较 `revision` 与 `segment_id`）区分定义/曲线段，不仅用 `version`——应用重启后 version 可从 1 重新开始。
+- **反馈区间**：B 的 `series` 按 `(worker_id, session_id)` 隔离并把反馈区间裁剪到 `[from,to]`；显式关闭区间保留实际结束，开放区间封口到会话已提交观察边界（不延伸到查询终点），因此正常返回的 `valid_to_utc` 非 null；前端仍兼容 `valid_to_utc=null`（防御旧/合成数据）且仅展示与视图相交的区间（事件列表标注“当前视图”）。范围前已生效的区间由 B 裁剪后返回，前端照常显示（游标时刻停在该区间内时可查到）。
+- **设备事件**：B 返回 `from` 前最近一条基线（`effective_from_utc` 裁剪到 `from`）与 `[from,to)` 内事件；前端按 `effective_from_utc <= 游标` 取最近事件作为设备状态，并在视图内绘制故障区间/标记（`requires_attention` 或 `stalled/error/fatal/recovering` 视为故障类）与恢复标记（故障后的非故障事件）。若某时刻之前没有事件记录，明确“无设备事件（不推断）”。`series.device_events` 的基线语义在实现约定未逐字规定，已按 B 的实现联调通过。
+- **缺口**：`item.gaps` 按路返回；`gap_flags` 位（1/2/4/8/16/32）用于断线与图例兜底计数；`quality.invalid_reasons` 与 `plateau_exceeded` 的已知键按中文提示展示，未知键原样显示；`invalid_count>0` 在底边以短线标记。
+- **未知 tag / 无数据**：B 对未知 tag 返回空序列 item；前端显示空画布/“服务端未返回”提示；范围无统计时 items 为空，给“该时间范围内没有已提交的统计数据”空态。
+- **CSV**：表头固定 19 列；合成检查按契约校验 `quality_json` 可解析；真实 viewer 的附件名为 `history-YYYYMMDDTHHMMSSZ-YYYYMMDDTHHMMSSZ.csv`，前端优先使用服务端 `Content-Disposition` 文件名，缺失时回退 `history_<UTC起>_<UTC止>.csv`。
+- 未新增任何后端路由、未改实时 `src/{store,api,types,App.vue}` 等文件；`frontend/dist` 不在此工作流内清理/覆盖（最终由 lead 同步构建产物）。
+
+### 稳定 `data-testid`（回放）
+
+| 区域 | testid |
+| --- | --- |
+| 顶栏/状态 | `history-readonly`、`history-readonly-note`、`history-last-commit`、`history-last-commit-value`、`history-timezone`、`history-refresh`、`history-theme`、`history-loading`、`history-meta-error`、`history-retry`、`history-refresh-error`、`history-refresh-retry`、`history-empty`、`history-empty-refresh` |
+| 查询/测量项 | `history-query`、`history-preset-{1h/6h/24h/3d/7d/30d}`、`history-from`、`history-to`、`history-apply-range`、`history-range-error`、`history-range-label`、`history-item-search`、`history-select-all`、`history-clear-tags`、`history-selection-count`、`history-item-{tag}`、`history-item-row-{tag}`、`history-items-loading`、`history-items-error`、`history-items-retry`、`history-item-hint`、`history-range-empty`、`history-range-empty-main` |
+| 视野工具条 | `history-view-toolbar`、`history-view-range`（`data-from`/`data-to`/`data-base-from`/`data-base-to`）、`history-view-span`、`history-zoomed-badge`、`history-zoom-in`、`history-zoom-out`、`history-pan-left`、`history-pan-right`、`history-reset-view`、`history-unpin`、`history-clear-selection`、`history-series-loading`、`history-series-initial-loading`、`history-series-error`、`history-series-retry` |
+| 图表卡片/画布 | `history-card-{tag}`、`history-chart-{tag}`（`data-tag`、`data-points`、`data-visible-points`、`data-runs`、`data-merged`、`data-gaps`、`data-gap-groups`、`data-faults`、`data-recoveries`、`data-targets`、`data-boundaries`、`data-cursor`、`data-cursor-point`、`data-gap-hint`、`data-plot-left/right/top/bottom`）、`history-legend`、`gap-legend-{kind}`（`data-count`） |
+| 游标/定义 | `history-cursor-panel`、`history-pinned-badge`、`history-cursor-empty`、`history-cursor-time`、`history-cursor-unpin`、`history-cursor-future`、`history-cursor-device`（`data-known`/`data-state`）、`history-cursor-row-{tag}`（`data-found`）、`history-cursor-mean-{tag}`、`history-cursor-issues-{tag}`、`history-cursor-missing-{tag}`、`history-cursor-feedback-{tag}`、`history-definitions`、`history-definition-{tag}`（`data-version`/`data-session`）、`history-def-feature-{tag}`、`history-def-window-{tag}`、`history-def-ratio-{tag}`、`history-def-version-{tag}`、`history-def-valid-{tag}`、`history-def-versions-{tag}`、`history-def-version-chip-{tag}-{i}`、`history-def-missing-{tag}` |
+| 选区/统计/CSV | `history-summary-panel`、`selection-start`、`selection-end`、`history-anchor-note`、`history-selection-error`、`history-summary-empty`、`history-selection-range`、`history-selection-clear`、`history-summary-loading`、`history-summary-error`、`history-summary-retry`、`history-summary-item-{tag}`（`data-has-data`）、`summary-counts-{tag}`、`summary-mean-{tag}`、`summary-std-{tag}`、`summary-min-{tag}`、`summary-max-{tag}`、`history-summary-definitions`、`history-summary-def-{tag}`、`history-summary-def-chip-{tag}-{i}`、`history-export`、`history-csv`、`history-csv-error` |
+| 事件 | `history-events-panel`、`history-events-empty`、`history-feedback-{worker_id}-{i}`（`data-status`）、`history-jump-{worker_id}-{i}`、`history-device-event-{i}`（`data-state`/`data-fault`）、`history-device-events-empty` |
+
+### 浏览器检查（`scripts/history.mjs`）
+
+- **离线合成栈**：脚本内用 Node `http` 启一个仅监听 `127.0.0.1` 动态端口的静态服务 + 合成 `/api/history/*`（不发真实设备/反馈请求、不写真实历史库）；用 `playwright-core` 启动系统 Edge/Chrome 无头（`locale=zh-CN`、`timezoneId=Asia/Shanghai`、视口 1440×900）。合成数据跨 2026-11-20 → 2026-12-01（默认 24h、7d 与自定义范围均跨 2026-11-30 → 2026-12-01 月界），包含 4 路测量（Mean/Ratio/Vpp）、`a` 定义 v1→v2、`queue_drop`/`sequence_gap`/`acquisition_interrupt`/`no_samples`/`unknown_definition`/`clock_jump`、w0/w1/w2/w3 反馈目标与暂停原因、`stalled`→`recovering`→`healthy` 设备故障/恢复；并对 meta/items/series/summary 注入 HTTP 500、CSV 注入 413 以覆盖错误态与重试。
+- **覆盖场景**：①空历史与刷新；②默认 24h 三图/跨月/目标/故障/6 类缺口图例/事件面板/画布像素非空；③悬停（故障时刻、缺失时刻）、固定与 Esc、v1↔v2 定义、Ratio 来源与名称、键盘 ArrowRight/=/0；④按钮缩放、滚轮缩放、平移、重置、连续放大到原始统计点（`merged_count=1`）；⑤拖拽选区 → summary 数值/计数与响应一致、涉及定义、CSV 19 列表头/转义 `quality_json`/无效样本/跨月选区、清除选区 CSV 回退；⑥键盘选区（起点→ArrowRight→终点）；⑦多选/取消/搜索/清空/全选；⑧自定义跨月范围、最后提交之后游标提示与无数据、无效范围不发请求；⑨7d 长程、30d 触发 CSV 413；⑩meta 首次失败/刷新失败/items/series/summary 失败与重试；⑪石墨/陶白主题、1440/1280/1920 无横向溢出；⑫请求审计（服务端与浏览器两侧：全部 GET、仅 `/api/history/*`、无实时接口、无写请求、无 WebSocket、无 pageerror/非预期 console error）。
+- **实际结果（2026-12-23，Windows，Node v26.15.0、npm 11.21.3、系统 Edge 无头）**：
+  - `npm --prefix frontend run typecheck`：exit 0（约 2.7 s）。
+  - 临时 outDir 构建：`npm --prefix frontend run build -- --outDir C:\Users\79262\AppData\Local\Temp\scope-history-build-beead2bf`，exit 0、约 4.5 s（60 modules，vite 1.10 s）。产物：`history.html` 1.48 kB、`index.html` 1.53 kB、`assets/history-Dx_TvtyI.js` 83.33 kB、`assets/history-faKpatWk.css` 22.05 kB、`assets/index-Bm92LtMu.js` 293.66 kB、`assets/index-j2NbuOp4.js` 71.10 kB（共享 Vue chunk）、`assets/index-C8RTqNGm.css` 59.78 kB。**未触碰 `frontend/dist`。**
+  - `HISTORY_DIST=<上述目录> node frontend/scripts/history.mjs`：exit 0，**236 项断言通过，15.0 s**（进程合计约 15.7 s）；截图临时目录 `C:\Users\79262\AppData\Local\Temp\scope-history-75Cfth`（`01-empty`、`02-overview`、`03-cursor`、`04-selection`、`05-zoomed`、`06-custom-future`、`07-meta-error`、`08-dark`、`09-1280`、`10-1920`、`11-final`；不提交）。
+  - 回归确认：`node frontend/scripts/desktop.mjs <上述临时构建目录>` 通过（15.2 s）——多入口构建仍保留实时入口资源命名与行为。
+  - 真实 viewer 临时库联调（临时脚本，不提交）：用临时跨月 SQLite（2026-11/2026-12 两月库；`a` 在 00:05Z 换窗 v1→v2、`b` 为 Ratio(a/c)、`queue_drop`/`sequence_gap`、w0/w1 反馈分段、`stalled`→`healthy`）启动 `python -m scope.history_viewer --directory <临时库> --static-dir <临时构建> --port <动态回环端口>`，浏览器 **70 项断言通过**：真实 meta/items/series/summary/export.csv、真实跨月选区与 CSV（903 行覆盖两月库）、v1↔v2 定义、Ratio 来源、目标/暂停原因、故障/恢复、真实附件名均联调通过，且仅 GET `/api/history/*`、无实时接口/WS/pageerror/console error。临时库与脚本位于系统临时目录（`scope-history-real-de5ac054`），不提交；viewer 仅按本次启动 PID 停止。
+- **真实只读 viewer + 真实构建的浏览器验收（`scripts/history-e2e.mjs`）**：`node frontend/scripts/history-e2e.mjs --dist frontend/dist` 用 `tests/test_history_e2e.py` 的独立跨月 SQLite 夹具、真实 `python -m scope.history_viewer` 子进程与 Edge 无头验证真实 meta/items/series/summary/export.csv、跨月/会话同号归属、选区独立对账、CSV 附件、只读库字节/mtime/条目不变与无实时请求/WS/pageerror。最终 `frontend/dist` 上 **91 项断言通过**（7.22 s，截图 `C:\Users\79262\AppData\Local\Temp\scope-history-e2e-Dy2Dp4\shots`）。
+- **最终 `frontend/dist` 复核（lead）**：`node frontend/scripts/history.mjs` **236 项断言通过**（17.53 s，截图 `scope-history-8vEWd9`）；`node frontend/scripts/desktop.mjs` 通过（14.4 s，截图 `scope-desktop-33Us2v`）；`npm --prefix frontend run smoke` 在最终多入口构建上 **632 项断言全部通过**（48.81 s，临时目录 `scope-vue-smoke-whDSbA`），覆盖实时入口完整 mock 闭环；默认 `python -m scope.history_viewer --directory <空临时目录> --port 0` 可返回 `history.html` 与 `/api/history/meta`（默认静态目录 `frontend/dist` 已含 `history.html`），不触碰 `~/.digital_scope`。`frontend/dist` 由 lead 整包同步（`history.html`、`history-*`、新 `index.html` 及其新 `index-*` 入口/共享 chunk；旧资源保留）。
+- **未覆盖边界**：未连接真实 ART/反馈目标或现场历史库；回放页本身不经过实时服务（由独立 viewer 提供，实时入口已由最终 `npm run smoke` 复跑）；未覆盖回放页的浏览器断网/请求超时（`fetch` 未设客户端超时，用户可刷新/重试）、损坏库/401/403 等错误映射、CSV 413 之外的导出错误；未做 64 路满载、超长历史（多年）、性能与触摸/移动端验证（桌面宽度 1280/1440/1920 已验证）；`scripts/history.mjs` 使用契约替身，真实后端行为以 `tests/test_history_*` 与 `history-e2e.mjs` 的真实 viewer 联调为准；真实记录器运行中查看器读取由 `test_viewer_reads_committed_data_while_recorder_is_still_running` 覆盖。

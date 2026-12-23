@@ -5,14 +5,135 @@ scope: project.current-state
 authority: canonical
 owner: ART Oscilloscope maintainers
 last_verified: "2026-12-23"
-applies_to: codex/vue second-stage working tree (ScopeApplication + Starlette Web + Vue, Qt removed); offline/TestClient/build/real-browser mock evidence; stage 2 integrated and verified
+applies_to: codex/vue working tree (ScopeApplication + Starlette Web + Vue, Qt removed); second stage, desktop revisions and first-version measurement history/read-only replay; offline/TestClient/build/real-browser mock evidence; stage 2 integrated and verified
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
 
 # 当前项目状态
 
-本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md) 及 [EventBus 规范](../specs/EVENTBUS_SPEC.md) 为准。
+本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md)、[EventBus 规范](../specs/EVENTBUS_SPEC.md) 及 [历史记录规范](../specs/HISTORY_SPEC.md) 为准。
+
+## 2026-12-23 波形诊断读数栏（工作树）
+
+基线为 `codex/vue` 的 `bac774cbb5587532079ce2076b6e39bd28709ba1`，包含此前未提交的历史回放与 30 路演示。波形诊断和测量编辑共用的[读数栏](../../frontend/src/components/WaveformCanvas.vue)将通道、时间、电压与清除键分列。单点和区间各自预留宽度，普通读数保留尾零，小电压沿用原精度或科学计数法。未改动显示点选择、测量计算、反馈或服务接口。
+
+Windows、Node 26.15.0、项目 Python 3.11.13、无头 Edge 的定向验证结果如下。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 构建与回归 | 类型检查通过，生产构建 7.06 s，两入口共 7 个输出文件与服务目录逐一核对一致。探针与趋势测试 7 项通过，2.47 s。[桌面脚本](../../frontend/scripts/desktop.mjs)通过 71 项检查，26.73 s，包含 CH5 正负号、尾零、小电压和缺测交替时的按钮位置、尺寸与清除操作。 |
+| CH7 合成波形 | 1683×970、设备像素比 1.5，固定查询并依次送入 7 组显示点。首个匹配按钮的水平位置跨度在单点查询由 85.77 降至 0 CSS 像素，区间查询由 107.20 降至 0。另在两处页面、1080 至 2524 像素的 10 种宽度、两种查询下各测 9 组输入，两枚匹配按钮及清除键的水平位置均不随帧变化。 |
+| 30 路演示 | 离线保护、独立临时目录、随机回环端口下运行 `start_mock.bat --port 0`，17.50 s。CH7 查询 166.367 ms 和 165–168 ms 各取 25 帧，每组出现 10 种读数，m10、m28、清除键和帧信息的坐标与尺寸均保持不变。选择 m28、查看帧信息、清除读数成功，30 个任务各新增 64 帧，浏览器无写请求，实例正常退出。 |
+
+仅针对前端展示与模拟流程验证，未运行全量回归，未连接实机或真实反馈目标。
+
+## 2026-12-23 一键启动 30 路模拟反馈演示（工作树）
+
+基线为 `codex/vue` 的 `bac774cbb5587532079ce2076b6e39bd28709ba1`。在已有长期记录与回放的未提交工作树上调整 `start_mock.bat`、`scope/main.py`、模拟器工厂接线及调制参数，新增 [演示配方](../../scope/mock_demo.py)，更新入口回归与说明。未改动用户配置、项目默认配置、前端资源或历史记录契约。
+
+- 双击脚本显式选择 `--mock --demo-30`。启动恢复在临时配置中加载 28 项标量、2 项比值和 30 个无输出目标的反馈任务。收到成功回执后，入口单独通过 ConfigControl 提交模拟采集。普通 `--mock` 仍读取原配置并等待手动应用。启动、退出与保存范围见[环境指南](../guides/ENVIRONMENT.md#启动与停止)。
+- 验证环境为 Windows、项目 Python 3.11.13、Node 26.15.0、无头 Edge。以下耗时含命令启动。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 前端资源 | `npm --prefix frontend run build -- --outDir <独立暂存目录>` 包含类型检查，60 个模块，7.90 s。两个入口及其引用的全部 7 个输出文件与已有产物逐个核对一致。 |
+| 离线定向回归 | 项目离线运行器的 `application` 组，加上模拟器预生成与回调重启、DeviceManager 模拟 apply 与看门狗、历史集成与端到端的两个 mock 零写入节点。16 项通过，11.78 s。覆盖 30 路处理帧数递增、保存隔离、启动参数拒绝、恢复冲突、模拟启动失败退出、普通模拟等待应用及线程回收。Starlette TestClient 报 1 条 httpx 弃用提示。 |
+| 信号对照 | 相同 60 kSa/s、12,000 点、CH2 峰峰值，分别通过同一测量路径取得 10 帧。普通模拟与演示各自最大值减最小值为 0.325052 V 和 0.009752 V，5.64 s。仅演示改变调制深度，未改变观察线或 PID 保护。 |
+| 实际批处理和浏览器 | 首次跨隔离进程回环请求超时，已正常停止该实例。随后在同一验证环境从仓库外调用 `start_mock.bat --port 0`，启用离线守卫和独立临时目录。最终实测 67.87 s。1680×940 页面显示运行 30/30，连续 60 s 每 5 s 检查全部任务均有进度。整次观测每个任务新增 310 个已处理帧，跳过 0 帧。截图时有 2 项偏离、3 项波动。验证首尾任务双向定位、任务管理返回、刷新后仍 30/30，浏览器无异常或写入。退出码 0，模拟器和应用均已停止，演示目录已清理。 |
+
+只验证本机模拟，未运行全量回归、未接入 ART 或真实输出。模拟器循环播放预生成帧，无执行器回写。上述结果不能证明实物锁定或长时间稳定性。
+
+## 2026-12-23 长期历史复审第二轮修复（写入优先的干净 WAL 读取、有界查询工作线程）
+
+在上一轮工作树修复上继续处理两项复审问题（保留既有修改/未跟踪文件，未提交、未委派、未连接硬件/真实服务/用户配置或现场日志，仅离线/临时目录定向测试）：
+
+- **删除拒写保护，写入永远优先**：移除 `query._StableReadGuard` 及所有拒写/独占锁逻辑，不再阻止记录器第二批提交。活跃 WAL（有 `-wal`/`-shm`）仍以 `mode=ro` + 读事务固定快照；无边车干净 WAL 采用乐观只读 + 主库/边车 stat 指纹检测：读取前后及 `series` 两遍之间检测到主库或边车变化即放弃结果返回 503 `history_busy`（提示稍后重试），`_reduce_streaming_points` 增加快照错配防御，避免断言/越界；正常路径不在原目录建边车、不复制 GB 库；缺 `-shm`/热回滚日志才回退私有快照。回归：`test_series_clean_wal_concurrent_commit_reports_history_busy`（两遍间干净 WAL 提交新帧，写入成功、读取报 `history_busy`、下次查询完整 70 行）、`test_reader_open_does_not_block_live_writer_and_no_data_is_lost`（真实记录器/写线程先提交、只读打开保持期间第二批提交成功、无 `last_error`/`unsaved_*`/丢失，下一次查询完整读到两批数据）。
+- **查看器读操作移入 AnyIO 有界工作线程**：`scope/history/viewer.py` 删除模块级 `ThreadPoolExecutor` 及自管常驻池，改为 Starlette/AnyIO 运行时 `to_thread.run_sync` + 每应用独立 `CapacityLimiter`（重查询 4、`meta` 独立 1）；`meta/items/series/summary/export.csv` 的完整同步 `_execute`（查询、序列化/CSV 编码）在工作线程执行，长 `series`/`summary` 期间 ASGI 事件循环仍可响应 `meta`；使用默认 `abandon_on_cancel=False` 并以 `asyncio.shield` 保持取消后的工作线程继续持有槽位直到结束，正常取消不放大并发；AnyIO 运行时工作线程随事件循环退出回收，无自建常驻池残留，不修改实时路径。回归：`test_viewer_queries_are_offloaded_and_meta_stays_responsive`（阻塞 series 时 meta 2s 内返回）、`test_viewer_query_worker_concurrency_is_bounded`（保留 10 并发排队请求，活跃线程不超过 4）、`test_viewer_limiters_release_after_use_and_cancel_does_not_amplify`（取消不提前释放槽位、验证 limiter 使用后归还及事件循环关闭后无新增线程残留、每应用独立 limiter）。
+- 文档同步 `HISTORY_SPEC`、`MEASUREMENT_HISTORY_IMPLEMENTATION`、`ARCHITECTURE`、`ENVIRONMENT`，删除上一轮“稳定读保护/稳定锁”描述。
+
+**定向验证（Windows；项目 `.venv`；离线运行器/临时目录，未运行全量）**：
+
+| 范围 | 结果 |
+| --- | --- |
+| 历史分类（AnyIO 收口前上一轮） | `python -X utf8 -m scripts.run_offline_tests --group history` → **183 passed, 1 warning in 55.35 s**（recorder 69、viewer 71、integration 8、e2e 35） |
+| AnyIO 收口定向（最终） | 11 个相关节点（viewer 读操作卸载/meta 响应、10 并发有界、取消不放大与 limiter/线程释放、导入隔离、只读无副作用、活跃/干净 WAL 快照、真实写线程并发、查看器运行中刷新读取、不启动记录线程、空/只读目录）→ **11 passed, 1 warning in 5.89 s** |
+| 相邻配置与工具 | `--group config --group tooling` → **26 passed**（本轮仅改 `scope/history/query.py`/`viewer.py` 及测试/文档，复跑收尾见下） |
+| 文档与差异 | `scripts/validate_doc_governance.ps1` 通过；`git diff --check` exit 0 |
+
+**未验证边界**：未运行 `--full`/裸 pytest/全部 tests；未在 30 天 30/50 路 25.9M 行全库上实测耗时/内存（工作线程迁移与有界并发用行为注入验证）；未做真实 ASGI/Uvicorn 长查询压力基准；未修改前端源码或复跑 Edge 浏览器 smoke；未连接真实 ART/反馈目标或现场历史库。
+
+## 2026-12-23 长期历史复审补充修复（同月已封口迟到帧、一致只读快照、极端输出硬上限）
+
+在上一轮未提交修复上继续处理复审三项（保留既有修改/未跟踪文件，未提交、未委派、未连接硬件/真实服务/用户配置或现场日志，仅离线/临时目录定向测试）：
+
+- **同月已封口区间迟到帧**：`scope/history/recorder.py` 在 `_handle_frame` 中把采集时间早于当前活动区间起点的帧（不仅跨月/分段起点，也包括 10s 定时提交已封口 `[0,5)`/`[5,10)` 后到达的 `acquired_at` 迟到帧）识别为迟到；显式记录 `queue_drop`（details `reason:"late_frame"`、`acquired_at_utc`）并把该序号记入已解释丢弃，不再经 `_advance_for_sample` 静默夹到新区间起点。回归：`test_late_frame_after_timed_flush_is_not_clamped_to_new_interval`。
+- **同一请求一致只读快照**：`scope/history/query.py` 打开月库后立即 `BEGIN` 并保持读事务到请求结束，`series` 两遍归并（以及定义/缺口/反馈/设备多表读取）共享同一快照；活跃 WAL（`-wal`/`-shm`）直接 `mode=ro` + 读事务，不在原目录建边车；干净 WAL 使用乐观只读 + 变化检测（上一轮的拒写稳定保护已按复审要求移除，见上节）。回归：`test_series_uses_fixed_read_snapshot_under_active_wal`（两遍间活跃 WAL 提交新帧，结果仍为旧快照、无断言/越界，后续查询可见新提交）。
+- **极端不可合并数据/辅助事件硬上限**：`series` 保留小规模超 `max_points` 如实返回契约，新增硬上限：单路不可合并/输出点 5,000、总输出点 350,000、缺口输出 20,000；定义事件 20,000、缺口读取 10,000、反馈读取 10,000、设备事件读取 5,000；超限抛 413 `result_too_large` 并提示缩小范围/减少测量项。正常连续有效数据 30 天按 `max_points` 合并，不受这些上限拒绝；gaps/feedback 读取按所选 tags 过滤。回归：`test_extreme_unmergeable_points_and_auxiliary_events_are_bounded`。文档同步 `HISTORY_SPEC`、`MEASUREMENT_HISTORY_IMPLEMENTATION`、`frontend/README`、`ENVIRONMENT`。
+
+**定向验证（Windows；项目 `.venv`；离线运行器/临时目录，未运行全量）**：
+
+| 范围 | 结果 |
+| --- | --- |
+| 历史分类 | `python -X utf8 -m scripts.run_offline_tests --group history` → **179 passed, 1 warning in 50.48 s**（recorder 69、viewer 68、integration 8、e2e 34；唯一 warning 为既有 Starlette TestClient/httpx 弃用提示） |
+| 相邻配置与工具 | `--group config --group tooling` → **26 passed in 0.30 s** |
+| 文档与差异 | `scripts/validate_doc_governance.ps1` 通过；`git diff --check` exit 0 |
+
+**未验证边界**：未运行 `--full`/裸 pytest/全部 tests；未在 30 天 30/50 路 25.9M 行全库上实测（硬上限与流式结构通过小规模/注入上限/内存回归验证）；POSIX 文件锁保护路径未在本机（Windows）实测；未触发缺 `-shm`/热回滚日志的私有快照复制路径做 GB 级基准；未修改前端源码或复跑 Edge 浏览器 smoke；未连接真实 ART/反馈目标或现场历史库。
+
+## 2026-12-23 长期历史工作树增补修复（查询有界、失败恢复、反馈会话边界、月界归属、周期硬界、5s 校准）
+
+在既有未提交长期历史工作树上修复六项（保留所有既有修改/未跟踪文件，未提交、未委派、仅离线/临时目录/受保护定向测试；未连接 ART/反馈目标，未写 `~/.digital_scope` 或现场库）：
+
+- **查询有界**：`scope/history/query.py` 的 `items` 改为按月 SQL `GROUP BY` 聚合；`series`/`summary`/`export.csv` 改为按月过滤、月所有权去重、逐行流式读取与有界聚合/两遍归并；CSV 行数上限在流式读取中立即 413；保持跨月去重、定义/段/缺口/极值/加权方差语义。回归覆盖 30 路×300 点列表/选区内存峰值、CSV 早期限额与跨月重复行去重。
+- **失败与溢出解释恢复**：`scope/history/store.py` 在首批或定义/反馈变化批写失败、写队列溢出丢批时保存有界解释上下文（定义/反馈/设备，不含统计点/种子），下一批自动随同写入；`unsaved_*`/`lost_*` 仍可见。回归覆盖首批失败、换窗定义批失败与队列溢出后恢复。
+- **反馈会话与提交边界**：`feedback_states` 增加可选 `session_id` 列与 `meta.session_last_commit_utc:<session_id>`；查询按 `(worker_id, session_id)` 隔离、跨月同会话可连续、开放区间只到可靠已提交观察边界（旧库回退月 `last_commit_utc` 且缺列可读，写入旧库仅追加可选列），不以查询终点虚构运行；回归覆盖跨会话隔离、异常开放边界、跨月连续及旧库读写。
+- **月界与迟到帧**：`scope/history/recorder.py` 的 `_tick`/停止路径先消费按采集时间归属的旧月积压再滚月；封口后才到的旧月帧显式记 `queue_drop`（details `reason:"late_frame"`、`acquired_at_utc`）而非静默改到新月；回归覆盖月末积压归属、迟到显式标记与跨月种子/封口。
+- **周期范围与缓存硬界**：`scope/history/config.py` 明确支持范围 `interval_seconds` 0.05–3600 秒、`flush_interval_seconds` 0.02–86400 秒（保留 5/600 独立可配及小数/不整除）；记录器关闭区间/待写记录阈值 8,000、单次空区间展开上限 1,024（超出显式 `gap_collapsed`）、丢弃/延迟/缺口/序号/revision 缓冲及写入恢复上下文均有上限。回归覆盖越界配置拒绝与最小周期+大间隔缓存有界。
+- **5s 真实最终 schema 校准**：`scripts/history_benchmark.py --calibrate-5s` 在临时目录用真实最终 DDL/写入线程写 5s 点并在退出前删除；1 小时采样结果（非整年、非长期验收）：
+
+| 配置 | 采样点数 | DB 字节 | 每点字节 | 年点估算 | 年容量估算（十进制 GB / GiB） | 查询峰值 MiB（items / series 1200 / series 50 / summary） |
+| --- | --- | --- | --- | --- | --- | --- |
+| 30 路×5s | 21,600 | 6,881,280 | 318.58 | 189,216,000 | 60.28 / 56.14 | 0.07 / 30.44 / 2.26 / 0.15 |
+| 50 路×5s | 36,000 | 11,509,760 | 319.72 | 315,360,000 | 100.83 / 93.90 | 0.11 / 49.71 / 3.67 / 0.18 |
+
+校准写入耗时 1.44 s / 1.48 s（临时目录内合成负载，非真实磁盘；查询峰值在 `tracemalloc` 下测得，受 `max_points` 输出点数约束，不是 30 天 25.9M 行全库实测）。文档同步 [HISTORY_SPEC](../specs/HISTORY_SPEC.md)、[方案](../project/MEASUREMENT_HISTORY_PLAN.md)、[实现约定](../project/MEASUREMENT_HISTORY_IMPLEMENTATION.md)、[环境指南](../guides/ENVIRONMENT.md)、[前端说明](../../frontend/README.md) 与根 README 容量估算。
+
+**本轮定向验证（Windows；项目 `.venv`；离线运行器、独立临时目录、未运行全量）**：
+
+| 范围 | 结果 |
+| --- | --- |
+| 历史分类 | `python -X utf8 -m scripts.run_offline_tests --group history` → **176 passed, 1 warning in 74.47 s**（recorder 68、viewer 66、integration 8、e2e 34；唯一 warning 为既有 Starlette TestClient/httpx 弃用提示） |
+| 相邻配置与工具 | `--group config` → **17 passed in 0.65 s**；`--group tooling` → **9 passed in 0.45 s** |
+| 5s 校准 | `python -X utf8 -m scripts.history_benchmark --calibrate-5s --channels 30 50 --sample-hours 1 --json` → 两个配置完成、临时目录清理、`stop_confirmed=true`、items/summary 点数与写入点数一致 |
+| 文档与差异 | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/validate_doc_governance.ps1` 通过；`git diff --check` exit 0（收尾结果见下） |
+
+**未验证边界**：未运行 `--full`/裸 pytest/全部 tests；未做真实 ART/反馈目标、现场历史库、真实慢盘/磁盘满/断电或长期容量验收；未写整月/整年 30/50 路全量库，查询仍未在 30 天 25.9M 行全库上实测（仅流式结构与采样峰值/内存回归）；未修改前端源码，未复跑 Edge 浏览器 smoke（仅同步前端 README 语义说明）；校准临时目录内文件已清理，不保留现场证据。
+
+## 2026-12-23 长期测量记录与独立只读回放（工作树，离线/临时目录/合成数据）
+
+基线为 `codex/vue` 的 `bac774cbb5587532079ce2076b6e39bd28709ba1`，在第二阶段与桌面改版未提交工作树上新增首版长期测量记录与独立只读回放。需求见 [长期测量记录方案](../project/MEASUREMENT_HISTORY_PLAN.md)，行为契约见 [历史记录规范](../specs/HISTORY_SPEC.md)，实现约定与实现后核对见[首版实现约定](../project/MEASUREMENT_HISTORY_IMPLEMENTATION.md)；本轮工作树改动（含未提交文件）均保留。
+
+- **后台记录与存储**：新增 `scope/history/`（`config/schema/store/recorder`），由 `ScopeApplication` 管理 `HistoryRecorder`，经既有 `frame.fitted`/`measurement.status`/`feedback.status`/`device.status` 订阅（独立容量：fitted 1024，其余 64；不新增 topic）。每路生效标量/Ratio（含无订阅、多 Worker 共用、暂停反馈）按 UTC 对齐区间在线统计均值、总体标准差、min/max 及时间、有效/无效计数、`invalid_reasons`/`plateau_exceeded` 与 `gap_flags`；按 UTC 自然月写 SQLite `history-YYYYMM.db`（WAL + `synchronous=FULL`，schema version 1，`definitions` 以 `session_id` 参与主键），保存定义事件、反馈状态区间、设备事件、缺口与月初种子；应用重启/代次/来源/时钟跳变/离开采集状态分段；统计行不跨月。`history-recorder`/`history-writer` 为独立线程，写队列/缓存有界、失败重试、溢出丢最旧排队批次与退出尾段封存见契约；记录失败仅进入状态/日志，不改变实时许可。
+- **配置与集成**：`history` 顶层段并入 `validate_config_document`/`SettingsStore` 与 `config/default_config.json`（默认 `enabled:true`、`interval_seconds:5`、`flush_interval_seconds:600`，不写 `directory`）；`scope.main` 启动时读取一次，读取/校验失败只禁用记录并记日志；`--mock` 不构造记录器、不建目录/库（`state.history.reason="mock"`）；`ScopeApplication` 未显式 `history_config` 默认 `not_configured` 且不读真实用户目录。`MeasurementStatus` 增加与 `tag_versions` 同锁发布的 `specs` 与 `timestamp` 加性字段；`EventBus.subscribe(..., maxsize=)` 仅覆盖单订阅容量。`GET /api/state.history` 暴露契约字段与附加诊断字段（含 `frames_seen`），既有 `/api/state` 字段不变。
+- **独立只读回放**：`python -m scope.history_viewer` 独立进程/回环端口（默认 `127.0.0.1:8001`；`--directory/--host/--port/--static-dir`，`--port 0` 由系统分配），只导入 `scope.history.viewer`/`query` 与只读配置，不导入或启动 `ScopeApplication`、设备、反馈、RPyC、实时 Web，不创建记录器/线程、不写历史库。`/api/history/meta|items|series|summary|export.csv` 提供跨月查询、定义（`session_id` 区分重启后重复版本号）、加权合并方差/极值、版本/会话/分段/gap 断线、缺口与反馈/设备事件裁剪、选区统计、CSV 导出及 400/404/405/413/503/500 错误语义；只读 `mode=ro`，不改库、不建目录、不建 WAL/SHM。
+- **独立回放前端**：新增 `frontend/history.html`、`frontend/src/history/**`、`frontend/scripts/history.mjs` 与真实 viewer+Edge 验收脚本 `frontend/scripts/history-e2e.mjs`；`frontend/README.md` 历史章节见 `#独立回放测量历史`。Vite 多入口同时输出 `index.html` 与 `history.html`（历史入口资源 `assets/history-*`，既有入口与共享 chunk 保持 `assets/index-*`）；lead 已整包同步 `frontend/dist`。页面只调用 `/api/history/*`，不请求 `/api/state`、`/api/feedback`、`/api/stream`、不建 WebSocket、不发送写请求；提供只读标注、最后提交时间与浏览器显示时区、快捷/自定义范围、测量多选、跨月、共享 x 轴缩放/平移/重置、悬停/固定游标、均值/min–max 包络/±1σ/目标线/反馈状态/故障标记/缺口图例、按游标查看生效定义、拖拽选区统计与 CSV 导出。
+- **测试入口**：`scripts/run_offline_tests.py` 新增 `history` 分类（`test_history_recorder.py`、`test_history_viewer.py`、`test_history_integration.py`、`test_history_e2e.py`），并把 `history-recorder`/`history-writer` 纳入 `RUNTIME_THREADS`；`tests/test_offline_tests.py` 更新分类映射、线程与选择断言；新增 `scripts/history_benchmark.py`（短时合成负载）与 `frontend/scripts/history-e2e.mjs`（真实只读查看器 + Edge）。lead 在 e2e 末尾新增永久回归 `test_viewer_reads_committed_data_while_recorder_is_still_running`（记录器运行中查看器读已提交数据，后续提交刷新可见；不要求停止/强制 flush）。
+- **文档**：新增 [HISTORY_SPEC](../specs/HISTORY_SPEC.md) 并设 `active/canonical`；同步更新 [方案](../project/MEASUREMENT_HISTORY_PLAN.md) 与[首版实现约定](../project/MEASUREMENT_HISTORY_IMPLEMENTATION.md)（`proposed → active`，保留首版接口/存储/分工记录与实现后核对）、文档导航、[架构](../project/ARCHITECTURE.md)、[EventBus 规范](../specs/EVENTBUS_SPEC.md)、[环境指南](../guides/ENVIRONMENT.md)、[回归职责](../guides/REGRESSION_TESTS.md)、[技术栈](../project/TECH_STACK.md)、[路线图](../status/ROADMAP.md)、NOW、ACTIVE_TODO、根 [README](../../README.md)、[AGENTS](../../AGENTS.md)；`frontend/README.md` 历史章节由 C 补齐。
+
+**本次实际验证（2026-12-23，Windows；项目 `.venv` Python 3.11.13；离线/临时目录/合成数据；未连接真实 ART/反馈目标，未写 `~/.digital_scope` 或现场历史库）**：
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 历史定向（lead 最终执行） | `python -X utf8 -m scripts.run_offline_tests --group history` → **166 passed, 1 warning in 42.58 s**（唯一 warning 为既有 Starlette TestClient/httpx 弃用提示；4 个模块：recorder 60、viewer 64、integration 8、e2e 34；含 lead 新增的 `test_viewer_reads_committed_data_while_recorder_is_still_running`；真实 recorder→writer→SQLite→只读 viewer 端到端、跨月/重启/缺口、只读与独立参考算例）。此前 165 passed（45.07 s / 37.72 s）为新增该用例前结果。 |
+| 相邻定向（lead 最终执行） | `--group application --group web --group config --group tooling --group phase2 --group measurement tests/test_event_bus.py tests/test_feedback_manager.py` → **195 passed, 1 warning in 36.98 s**。A 另报 recorder 相邻 runtime/config 10 个文件 **166 passed, 35.99 s**；B 另报 viewer+integration **72 passed, 12.15 s**、`test_application.py`+`test_web.py` **35 passed, 15.00 s**。 |
+| 运行器工具与文档治理（本 Agent 执行，收尾复跑） | `--list` 列出 16 个主分类（含 `history` 4 个模块）；`--group tooling` → **9 passed**（多次复跑 0.13–0.19 s）；`git diff --check` exit 0；`scripts/validate_doc_governance.ps1` → `Document governance OK: 2 root control documents, 32 governed Markdown files, 0 non-Markdown assets, 10 active canonical scopes`。 |
+| 短时合成负载（E 执行，lead 转报） | `scripts/history_benchmark.py`，短时合成：30 路 150 帧 → 4500 有效、120 点、库 114,688 B、lost=0、发布 mean 0.0268 ms、stop 0.0287 s、线程退出 True；50 路 → 7500 有效、200 点、库 151,552 B、lost=0、发布 mean 0.0493 ms、stop 0.0193 s、线程退出 True。仅短时合成，不是长期性能/容量验收。 |
+| 前端最终构建（lead 执行） | Node v26.15.0、npm 11.21.3、系统 Edge 无头。最终构建 `npm --prefix frontend run build -- --outDir C:\Users\79262\AppData\Local\Temp\scope-history-final-build-10061694` 通过（vue-tsc 无错误；60 modules；vite 1.01 s）：`index.html` 1.53 kB、`history.html` 1.48 kB、`assets/history-Dx_TvtyI.js` 83,330 B、`assets/history-faKpatWk.css` 22,045 B、`assets/index-Bm92LtMu.js` 293,663 B、`assets/index-j2NbuOp4.js` 71,100 B（共享 chunk）、`assets/index-C8RTqNGm.css` 59,776 B。已整包同步 `frontend/dist`（保留旧资源；新 `index.html` 引用 `index-Bm92LtMu.js` + 共享 `index-j2NbuOp4.js`；`history.html` 引用 `history-Dx_TvtyI.js` + `history-faKpatWk.css`）。C 另报 `npm --prefix frontend run typecheck` exit 0（约 2.7 s）。 |
+| 回放前端浏览器检查（最终 dist，lead 执行） | `node frontend/scripts/history.mjs` → **236 项断言通过**，进程 17.53 s（脚本报 16.6 s），截图目录 `scope-history-8vEWd9`；合成只读 API 覆盖空/多图/跨月/目标/6 类缺口/缩放/游标/定义/选区/CSV+413/错误态/主题，47 次 API 全 GET 仅 `/api/history/*`，无实时接口/WS/写请求。`node frontend/scripts/desktop.mjs` → 通过 14.4 s，截图 `scope-desktop-33Us2v`（多入口未破坏实时入口）。`node frontend/scripts/history-e2e.mjs --dist frontend/dist` → **91 项断言通过**，7.22 s，截图 `scope-history-e2e-Dy2Dp4\shots`：真实只读 viewer 子进程 + 独立跨月 SQLite 夹具 + 真实构建 + Edge 无头，覆盖跨月/会话同号归属/选区独立对账/CSV/只读库字节+mtime+条目不变/无实时请求/WS/pageerror。默认静态入口 `python -m scope.history_viewer --directory <空临时目录> --port 0` 实测 `/` 返回 `history.html`、`/api/history/meta` ok（默认 `frontend/dist` 已含 `history.html`），不触碰 `~/.digital_scope`。C 另报在独立临时构建上的真实 viewer 联调 70 项断言通过（临时库 `scope-history-real-de5ac054`）。 |
+| 实时入口回归（最终 dist，lead 执行） | `npm --prefix frontend run smoke` → **632 项断言全部通过，48.81 s**（最终多入口构建后的实时入口 + 隔离 `--mock --no-rpyc` 服务；临时目录 `scope-vue-smoke-whDSbA`）；覆盖启动恢复、设备 test/retry/故障、完整测量/趋势/平台告警、反馈 CRUD/resume、配置保存/恢复、WS 断连与布局/无障碍，证明新增 `history` 状态字段与多入口构建未破坏既有实时流程。 |
+
+**未执行与证据边界**：以上均为离线/临时目录/合成数据、合成 API 页面检查或真实只读 viewer + Edge（离线夹具）检查，不替代真实 ART 采集、真实反馈目标、长期真实负载/容量、真实磁盘满/断电或现场验收；未运行 `--full`、裸 pytest 或全部 tests，未连接真实 ART/DAC/反馈目标，未写 `~/.digital_scope` 或现场历史库。**本轮不声明全量基线通过、长期性能或实机验收通过；未完成事项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)。**
 
 ## 2026-12-23 桌面页眉与导航（工作树）
 

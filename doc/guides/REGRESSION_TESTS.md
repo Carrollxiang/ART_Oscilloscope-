@@ -5,7 +5,7 @@ scope: verification.regression-responsibilities
 authority: supporting
 owner: ART Oscilloscope maintainers
 last_verified: "2026-12-23"
-applies_to: codex/vue second-stage Qt removal, web/runtime/feedback/restore tests, offline evidence only
+applies_to: codex/vue Qt removal, web/runtime/feedback/restore and first-version history/read-only replay tests, offline evidence only
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 ---
@@ -60,9 +60,10 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 | remote | RPyC 服务、连接池、回环协议 | 池变化补受影响 sender；设定值/生命周期变化补 feedback_setpoint、application |
 | outputs | AD9910、DAC、RTMQ 协议适配 | 优先单个 sender 文件；写许可变化补相应安全节点 |
 | config | 配置数据层：默认/用户文件、旧字段、反馈段回退、显式 []、未知字段、原子保存（test_config_manager） | 保存/回读/损坏场景补 web；草稿不自动应用补 e2e-web |
-| application | 无 Qt `ScopeApplication`：启动不自动应用、显式 mock apply 真实帧/测量、空列表清空、首次非 mock 只走 ART、CLI 回环约束、退出幂等与线程（test_application） | 运行时生命周期变化优先此文件；接口契约补 web/e2e-web |
+| application | 无 Qt `ScopeApplication`：普通启动不自动应用、30 路演示启动与临时配置隔离、显式 mock apply 真实帧/测量、空列表清空、首次非 mock 只走 ART、CLI 回环约束、退出幂等与线程（test_application） | 运行时生命周期变化优先此文件；接口契约补 web/e2e-web |
 | web | Web 契约与显示抽取：只读初始、鉴权/Origin、输入边界、Control 回执、超时/取消、配置 HTTP、WS 初始/状态/波形/测量/过滤、慢连接（test_web、test_display_decimation） | HTTP/WS 或配置语义变化运行对应节点；独立显示抽取算例调 test_display_decimation |
 | phase2 | 第二阶段后端契约与恢复安全：设备 test/retry、反馈 GET/add/update_pid/update_target/pause/resume/remove/batch、回执/超时/取消/503/鉴权、启动/显式恢复顺序、取消竞争、真实目标暂停（test_phase2_web、test_phase2_restore） | 设备/反馈路由、版本约束、恢复编排与取消变化优先此组；`tests/phase2_support.py` 是共享夹具，不单独收集 |
+| history | 长期测量记录与独立只读回放：配置/记录核心、SQLite 月库/定义/缺口/反馈与设备事件、只读查询/加权合并/CSV、运行时集成与独立验收（test_history_recorder、test_history_viewer、test_history_integration、test_history_e2e） | 记录器/存储/查询或回放入口变化优先此组；相邻运行时变化按需补 `application`/`web`/`config`/`tooling`；不写真实用户目录/现场历史库，不连 ART |
 | tooling | 离线拦截、分类完整性、范围选择与线程审计（test_offline_tests） | 运行器/分类/线程清单改动定向执行此组，`--list` 可只读检查 |
 | e2e-web | 真实 `ScopeApplication`+真实 HTTP/WS：模拟配置→波形/测量→Mean 编辑→保存→重启回读→显式应用（e2e/test_web_flow） | 按流程节点或整个文件；真实 Edge UI 闭环另由 `frontend/scripts/smoke.mjs` 验证，不等同于实机验收 |
 | e2e-art | ART 验收 CLI、替身驱动与报告复核（e2e/test_art_acceptance） | 按预检、采集、报告或清理节点选择；不能替代实机验收 |
@@ -75,12 +76,13 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group application
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group web
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group phase2
+& .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests --group history
 # 定向文件或节点（保留离线审计、临时目录与线程检查）
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests tests/test_dac_sender.py
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.run_offline_tests tests/test_pid_controller.py::test_pid_step_basic
 ```
 
-运行器无范围参数时直接报错，不再默认执行完整套件。多个组/重复文件会去重；更细的范围使用 pytest 节点。`--e2e` 对应 e2e-web + e2e-art，不等于项目全量，也不应成为每次修改的默认步骤。运行器设置独立 pytest 临时目录、asyncio 调试、`RuntimeWarning` 升级为错误、artdaq 导入与非回环 socket 审计，并检查 `scope-device`、`art-acquire`、`art-reconnect`、`sim-trigger`、`measurement-processor`、`async-worker`、`feedback-rpyc` 退出后不再存活。测试进程和夹具不得依赖 Qt。
+运行器无范围参数时直接报错，不再默认执行完整套件。多个组/重复文件会去重；更细的范围使用 pytest 节点。`--e2e` 对应 e2e-web + e2e-art，不等于项目全量，也不应成为每次修改的默认步骤。运行器设置独立 pytest 临时目录、asyncio 调试、`RuntimeWarning` 升级为错误、artdaq 导入与非回环 socket 审计，并检查 `scope-device`、`art-acquire`、`art-reconnect`、`sim-trigger`、`measurement-processor`、`async-worker`、`feedback-rpyc`、`history-recorder`、`history-writer` 退出后不再存活。测试进程和夹具不得依赖 Qt。
 
 ## 全量回归授权
 
@@ -117,10 +119,11 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 - `npm run test:observations` 用合成时间和已知数值检查真实的前端聚合与电压探针模块，覆盖断档、目标变化、短窗样本不足、跨 8 小时裁剪、不等距采样与空读数。
 - 构建后 `npm run test:desktop` 在系统 Edge/Chrome 内拦截页面请求，注入 30 路、8 小时合成数据，检查四种桌面尺寸下双页与工具页的布局、测量和任务的双向定位、多订阅、Ratio 来源、换版清理、跨页草稿、未知状态下的放行确认撤销与趋势叠加。写操作和服务回执由隔离模拟服务的浏览器冒烟验证。它验证的是页面布局与显示逻辑，不启动 Python 或推断实机性能。
 - `npm run smoke` 用项目 Python 的离线守卫和隔离的 `--mock --no-rpyc` 服务验证浏览器到核心的读写。PID 与目标合并编辑覆盖刷新时检测到并发写、目标实际被拒绝及核心已处理但浏览器收到超时，分别核对请求次数、两处回执、旧表单锁定与显式重读。
+- `npm run test:history`（`frontend/scripts/history.mjs`）用合成只读 API + 系统 Edge/Chrome 验证独立回放页：空历史/多图/跨月/目标/6 类缺口/缩放/游标/定义/选区/CSV+413/错误态/主题，并审计只发出 GET `/api/history/*`、无实时接口/WS/写请求。`node frontend/scripts/history-e2e.mjs --dist frontend/dist` 用真实只读 viewer 子进程、独立跨月 SQLite 夹具与真实构建在 Edge 中验证真实数据、选区独立对账、CSV、只读库字节/mtime/条目不变与无实时请求。两者都不等同于实机或长期性能验收。
 
 ## 当前模块的独有职责
 
-当前共 29 个测试模块（27 个主模块 + 2 个 e2e），分布在 15 个主分类；下表列出全部模块的保留理由。`tests/conftest.py`、`tests/e2e/conftest.py`（ART 验收 Task 替身夹具）与 `tests/phase2_support.py`（第二阶段共享夹具）均不归入测试模块数。历史清理记录见文末附录。
+当前共 33 个测试模块（31 个主模块 + 2 个 e2e），分布在 16 个主分类；下表列出全部模块的保留理由。`tests/conftest.py`、`tests/e2e/conftest.py`（ART 验收 Task 替身夹具）与 `tests/phase2_support.py`（第二阶段共享夹具）均不归入测试模块数。历史清理记录见文末附录。
 
 | 模块 | 应发现的独有故障；保留/调整理由 |
 | --- | --- |
@@ -145,20 +148,26 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 | test_rtmq_sender.py | set_sideband 的目标编号、通道和正负增量及异常；池登记并入初始化，保留协议适配差异 |
 | test_rpyc_pool.py | 实际容量、复用、死连接、归还、关闭、锁外 ping、真实回环建连和取消安全；事件保证取消发生在建连期间 |
 | test_config_manager.py | 旧/默认配置数据方法；`SettingsStore` 用户优先/默认回退、缺失 `feedback_workers` 回退、显式 `[]` 保留、未知字段与旧字段保留、原子保存/备份、验证失败与写失败不损坏旧文件、损坏文件显式报错 |
-| test_application.py | 无 Qt 导入/`scope.ui` 不存在；启动不自动应用/采集/输出；显式 mock apply 经真实 ConfigWorker/DeviceManager/MeasurementProcessor 出帧与读数；完整测量/空列表清空；非 mock 首次 apply 仅走隔离 ART 替身、不构造模拟器；stop 幂等、线程退出、退出后命令拒绝；CLI 默认值/回环限制 |
+| test_application.py | 无 Qt 导入/`scope.ui` 不存在；普通启动不自动应用/采集/输出，演示启动验证 30 个任务逐帧计算、保存隔离、缺少 `--mock` 时拒绝、恢复冲突和采集失败后退出；显式 mock apply 经真实 ConfigWorker/DeviceManager/MeasurementProcessor 出帧与读数；完整测量/空列表清空；非 mock 首次 apply 仅走隔离 ART 替身、不构造模拟器；stop 幂等、线程退出、退出后命令拒绝；CLI 默认值/回环限制 |
 | test_web.py | 真实 `ScopeApplication`+Starlette TestClient：初始只读状态/配置；写请求 cookie+token+同源/无 Origin 本地；畸形 JSON/NaN/超限/未知字段 400/413；apply/measurements 走真实 Control completion；无帧状态/回执；设备与测量超时 504 且核心 Future 未取消仍完成；ASGITransport 客户端取消不取消核心；配置 HTTP 保存/回读/错误不损坏旧文件；WS 握手鉴权、越界参数 error+1008、初始 state/状态推送/波形/测量、旧代次/旧测量版本过滤、慢读连接不阻塞核心且退订清理 |
 | test_phase2_web.py | 真实 `ScopeApplication(mock)`+TestClient：设备 test 经 ConfigControl 且 mock 不伪报成功；test/retry 非法 body/鉴权前置拒绝；retry 用最后生效配置不读草稿；test/retry 超时 unknown 且核心 Future 未取消；GET /api/feedback 完整编辑数据与 add；重复/非法任务不修改；update_pid 旧 `pid_revision`/非法值拒绝；update_target 暂停待人工恢复、`target=null` 移除、旧版本拒绝；pause/resume/remove 与 resume 不绕过核心许可；反馈写路由鉴权/同源/严格 body；batch 原子与 `expected_measurement_revision` 执行期校验；超时 unknown 且核心仍完成；退出 503 保留请求身份；队列满 503 且不执行 |
 | test_phase2_restore.py | 真实 `ScopeApplication(mock)`+临时 `SettingsStore`：默认不自动恢复/不启动设备；启动恢复无帧完成测量→反馈、真实目标暂停且不创建 sender；无目标可运行、显式 `[]`/缺失不造假；测量无效/反馈批次无效/配置损坏的失败终态与原任务保留；显式恢复只恢复测量+反馈、不应用设备、不写文件；HTTP 超时未知不投递反馈；新恢复/手动反馈取消未投递旧批次；已投递批次不撤回且手动操作按序；测量变更使批次执行期拒绝；并发读取 state/feedback 不依赖帧 |
+| test_history_recorder.py | 记录核心：`history` 配置默认/懒加载/非法值/不触碰 home 与默认配置无机器目录；`EventBus.subscribe(maxsize=)` 只覆盖单订阅、`MeasurementStatus.specs` 默认值与处理器同锁快照；独立参考核对区间均值/总体标准差/极值时间与非有限值/平台质量；Ratio、无订阅、多 Worker 共用、暂停仍记录一次；无关 tag 改版不拆区间、定义切换区间内切分、删除重建/Ratio 来源变化、同月重启同版本号归属；无帧反馈/设备事件；模拟来源不记录；队列丢弃/序号缺口/未知定义/采集中断/时钟跳变缺口与分段；跨月拆分与月初种子；写失败重试/未保存范围/恢复、队列溢出丢失、退出封存尾段与线程回收、停止超时有界、禁用与非法目录不建数据、状态 JSON 安全、50 路短时合成负载；schema/月界/ISO 辅助函数 |
+| test_history_viewer.py | 只读查询与 HTTP 契约：缺失/空/非历史目录与不可写目录、从不建目录/不建 WAL/不改库字节与 mtime；跨月 `meta`/`items`/`series`/`summary`/`export.csv`；定义按 `session_id` 作用域与有效区间、跨月种子去重/会话合并；未知 tags、顺序/去重/空选择；独立参考核对加权合并与断线边界（版本/会话/分段/gap/无效/不连续/预算、诚实超预算不跨段）、gaps/feedback/device_events 裁剪与跨月合并、相邻同状态合并且保留观察时间；summary 原始行精确/无有效样本 null；CSV 原始行/固定表头/元数据/413；参数/未知/重复/时间/范围错误码、方法/静态资源/未知路径、缺失 `history.html`、损坏/不兼容库、路径为文件；导入隔离与不启动记录线程；CLI 目录解析/非回环/端口 0/坏配置失败；时间与聚合辅助函数 |
+| test_history_integration.py | `ScopeApplication`/`scope.main`/Web 集成：显式 `history_config`（对象/完整文档）记录并暴露 `authoritative_state`/`GET /api/state.history`；未配置/禁用/非法配置只禁用记录不阻塞实时；`--mock` 不建目录/库/记录器；`scope.main` 默认开启写入配置的临时目录、mock 忽略开启配置零写入、禁用/非法配置不阻塞服务；`build_state_dto` 的 `history` 为加性字段并容忍缺失/畸形状态；退出后记录/写盘线程回收 |
+| test_history_e2e.py | 独立验收（不复制生产聚合）：真实 `ScopeApplication(mock=False)`+EventBus+记录器/写线程/SQLite+只读查看器端到端；独立参考算例核对均值/总体方差/极值时间/质量与加权合并；配置默认/校验、`SettingsStore` history、未配置默认禁用；定义切换/无关 tag、删除重建/Ratio、同月重启；无订阅/Ratio/多 Worker 共用/暂停；无帧反馈与提交；设备故障恢复分段；序号/队列/未知定义/时钟跳变缺口与不重填；跨月真实写入查询；写失败隔离与恢复、慢写有界丢旧不阻塞实时、退出超时可见与线程有界、非有限值不落库；查看器跨月/合并/断线/CSV/只读/错误/导入隔离；记录器运行中查看器读已提交数据、后续提交刷新可见（无需停止/强制 flush）；`scripts/history_benchmark.py` 可选短时负载只报告相对开销，非长期性能验收 |
 | test_display_decimation.py | `decimate_extrema` 独立手工尖峰/全局极值保留与位置顺序、非有限 None 不补零、长度硬上限、短输入全量、空/非正预算、numpy 输入与不改写输入；不调用生产函数生成期望 |
-| test_offline_tests.py | 各 Python 审计事件阻止驱动及外网、保留回环；分类无遗漏/无重复、旧 ui 组移除、新分组选择（含 `phase2` 映射）、线程审计包含新服务线程、全量/定向互斥与 `--e2e` 映射 |
+| test_offline_tests.py | 各 Python 审计事件阻止驱动及外网、保留回环；分类无遗漏/无重复、旧 ui 组移除、新分组选择（含 `phase2`/`history` 映射）、线程审计包含新服务线程（含 `history-recorder`/`history-writer`）、全量/定向互斥与 `--e2e` 映射 |
 | e2e/test_web_flow.py | 真实 `ScopeApplication`+真实 HTTP/WS：模拟配置→原始帧/拟合读数独立参考→WS 波形/测量→Mean 时间窗编辑生效（与全帧参考区分）→保存临时用户草稿（未知字段/旧格式）→停止→新实例读取草稿不自动应用→显式应用/帧→显式提交草稿 Mean 得到匹配读数；配置/日志均在临时目录，无真实 ART/反馈输出 |
 | e2e/test_art_acceptance.py | CLI 参数/两模式预检、真实 ArtDevice+替身 Task、配置→帧→测量→报告、存储失败/中断/退出与报告复核；不等同于单独测驱动或 JSON 格式，也不等同于实机验收 |
 
 ## 执行与证据边界
 
-遵循 [环境指南](ENVIRONMENT.md) 使用项目解释器。第二阶段实际执行的定向范围与结果记录在 [NOW](../current/NOW.md)；本次未运行 `--full`、裸 pytest/全部测试，也未连接真实 ART/输出目标。经授权的 `--full` 完整套件包含 e2e；`--e2e` 是单独隔离复核，不是额外的不同覆盖。历史清理任务曾按当时用户要求执行两者，后续任务不据此默认重跑。
+遵循 [环境指南](ENVIRONMENT.md) 使用项目解释器。第二阶段与首版长期历史的实际定向范围与结果记录在 [NOW](../current/NOW.md)；本次未运行 `--full`、裸 pytest/全部测试，也未连接真实 ART/输出目标。经授权的 `--full` 完整套件包含 e2e；`--e2e` 是单独隔离复核，不是额外的不同覆盖。历史清理任务曾按当时用户要求执行两者，后续任务不据此默认重跑。
 
 这些结论来自静态职责核对、离线 TestClient/模拟器与替身驱动验证，不是形式化覆盖证明，也没有以行覆盖率或变异测试分数证明所有潜在故障都已覆盖。TestClient 不是真实浏览器流程；第二阶段浏览器 smoke 仍只使用隔离 mock 后端与浏览器侧注入/受控状态，不等同于实机。替身 Task、假 sender 与回环服务均不能代替物理采集和真实输出验收。
+
+长期测量记录与独立回放沿用同一证据边界：`history` 组只使用临时目录、注入时钟/随机来源与合成样本，不连接真实 ART/反馈目标、不写 `~/.digital_scope` 或现场历史库；独立验收的数值参考在测试内独立实现，不复制生产聚合代码。记录写失败/慢盘/队列溢出/退出超时由故障注入或小上限配置触发；30/50 路合成负载只说明短时行为和相对开销，不等于连续 8 小时/30 天稳定性或磁盘性能验收。回放前端由 `frontend/scripts/history.mjs` 以真实无头浏览器和合成 API 验证（空/错误/多图/缩放/游标/选区/定义/CSV/断线与“不请求实时接口”），并由 `frontend/scripts/history-e2e.mjs` 以真实只读 viewer 子进程、独立跨月 SQLite 夹具与真实构建在真实浏览器中验证真实数据、选区独立对账、CSV 与只读库不变；两者仍不替代真实记录器长期写入的现场观察。实机长跑、真实磁盘故障/断电、容量增长与发布交付仍登记在 [ACTIVE_TODO](../status/ACTIVE_TODO.md)，由后续获准验证关闭。
 
 ## 附录：迁移前 2026-12-21 合并记录（历史，非当前测试清单）
 

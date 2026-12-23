@@ -33,6 +33,7 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 | 2026-12-19 工作树 | Qt 与 ART Task 替身端到端回归、基于测量回执的配置恢复、[实机采集与证据复核流程](../guides/ART_ACCEPTANCE.md) |
 | 2026-12-22 工作树 | 第一阶段 Vue 服务化：`ScopeApplication` 独立运行时、`SettingsStore`、Starlette HTTP/WS、Vue 3 前端；删除 Qt UI/依赖/专用测试，迁出无 Qt 行为测试与 Web 端到端；证据见 NOW（离线/构建/真实 Edge 浏览器隔离 mock/干净无 Qt venv，不含实机验收） |
 | 2026-12-23 工作树 | 第二阶段功能补齐：设备 test/retry 与故障提示、完整标量/Ratio 与窗口交互、趋势与平台告警、反馈完整编辑/CRUD/人工确认恢复、启动/显式配置恢复（仅测量+反馈，不应用设备、不自动放行输出）；证据见 NOW（离线/构建/项目环境与无 Qt 临时 venv 的真实 Edge 浏览器 mock；不含实机验收） |
+| 2026-12-23 工作树（历史记录） | 首版长期测量记录与独立只读回放：后台记录器按 UTC 自然月分库 SQLite、定义/会话/分段/缺口与反馈/设备事件、`MeasurementStatus.specs` 与 `EventBus.subscribe(maxsize)`、独立只读查看器 `/api/history/*` 与 `history.html`、`history` 离线分类；证据见 NOW（离线/临时目录/合成数据，不含长期实机、真实磁盘故障与容量/性能验收） |
 
 ## Vue 替换 Qt 方向
 
@@ -44,6 +45,6 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 ## 长期测量记录与独立回放方向
 
-按[长期测量记录方案](../project/MEASUREMENT_HISTORY_PLAN.md)独立推进本地长期监控。先打通全部生效测量与反馈变化的后台记录，再交付只读取已提交数据的独立回放入口。原始波形录制另行规划，验收跟踪见[活跃待办](ACTIVE_TODO.md)。
+首版已按[长期测量记录方案](../project/MEASUREMENT_HISTORY_PLAN.md)与[首版实现约定](../project/MEASUREMENT_HISTORY_IMPLEMENTATION.md)落地，行为契约见 [HISTORY_SPEC](../specs/HISTORY_SPEC.md)，验证边界见 [NOW](../current/NOW.md)：打通全部生效测量与反馈变化的后台记录，并交付只读取已提交数据的独立回放入口。后续重点是获准的实机长期运行、30/50 路真实负载与磁盘/容量验收、保留策略与发布交付；原始波形录制另行规划。未完成事项与验收跟踪只在[活跃待办](ACTIVE_TODO.md)维护。
 
 完整旧阶段计划、原始版本表和历史文件树见 [旧 ROADMAP](../archive/baseline/2026-10-05_ROADMAP.md)。历史中的 FeedbackSlot、dispatch_raw 与旧测试数只解释当时状态。
