@@ -544,6 +544,74 @@ def _restore_dto(status: Any) -> dict:
     }
 
 
+_HISTORY_STATUS_DEFAULTS: dict[str, Any] = {
+    "enabled": False,
+    "reason": "not_configured",
+    "running": False,
+    "directory": "",
+    "interval_seconds": 5.0,
+    "flush_interval_seconds": 600.0,
+    "last_commit_utc": None,
+    "last_attempt_utc": None,
+    "last_error": "",
+    "consecutive_failures": 0,
+    "pending_records": 0,
+    "pending_since_utc": None,
+    "unsaved_from_utc": None,
+    "unsaved_to_utc": None,
+    "lost_records": 0,
+    "lost_from_utc": None,
+    "lost_to_utc": None,
+    "records_written": 0,
+    "batches_written": 0,
+}
+_HISTORY_STATUS_STRINGS = ("reason", "directory", "last_error")
+_HISTORY_STATUS_NUMBERS = ("interval_seconds", "flush_interval_seconds")
+_HISTORY_STATUS_INTS = (
+    "consecutive_failures", "pending_records", "lost_records",
+    "records_written", "batches_written",
+)
+_HISTORY_STATUS_TIMES = (
+    "last_commit_utc", "last_attempt_utc", "pending_since_utc",
+    "unsaved_from_utc", "unsaved_to_utc", "lost_from_utc", "lost_to_utc",
+)
+
+
+def _history_dto(status: Any) -> dict:
+    """长期历史记录只读 DTO（``GET /api/state.history``）。
+
+    兼容缺少 ``history_status`` 的旧/替身应用：缺省为禁用
+    ``enabled:false, reason:"not_configured"``；字段按契约形状归一化并保证 JSON
+    安全（非有限数/未知类型回退默认值）。记录器状态里的附加诊断字段原样保留。
+    """
+    raw = _json_value(status) if isinstance(status, Mapping) else {}
+    if not isinstance(raw, dict):
+        raw = {}
+    result: dict[str, Any] = {}
+    for key, default in _HISTORY_STATUS_DEFAULTS.items():
+        value = raw.get(key, default)
+        if key in ("enabled", "running"):
+            result[key] = value if isinstance(value, bool) else default
+        elif key in _HISTORY_STATUS_STRINGS:
+            result[key] = value if isinstance(value, str) else default
+        elif key in _HISTORY_STATUS_NUMBERS:
+            number = _finite_float(value)
+            result[key] = number if number is not None else default
+        elif key in _HISTORY_STATUS_INTS:
+            number = _strict_int(value)
+            result[key] = number if number is not None else default
+        elif key in _HISTORY_STATUS_TIMES:
+            result[key] = value if (value is None or isinstance(value, str)) else None
+        else:  # pragma: no cover - 契约字段均已覆盖
+            result[key] = value
+    # 加性诊断字段（session_id/active_segment_id/active_tags/seeded_months/
+    # queue_batches/writer_running 等）原样透传，仍为 JSON 安全值。
+    for key, value in raw.items():
+        if key not in result:
+            result[key] = value
+    return result
+
+
 def build_state_dto(app: Any) -> dict:
     """从 ``app.authoritative_state()`` 归并只读状态 DTO（GET /api/state 同形）。"""
     raw = app.authoritative_state()
@@ -555,6 +623,7 @@ def build_state_dto(app: Any) -> dict:
     latest_fitted = _get(raw, "latest_fitted", None)
     feedback_status = _get(raw, "feedback_status", None)
     restore_status = _get(raw, "restore_status", None)
+    history_status = _get(raw, "history_status", None)
     now = time.perf_counter()
 
     instance_id = _get(raw, "instance_id", None)
@@ -579,6 +648,7 @@ def build_state_dto(app: Any) -> dict:
         ),
         "feedback": _feedback_dto(feedback_status),
         "restore": _restore_dto(restore_status),
+        "history": _history_dto(history_status),
     }
 
 

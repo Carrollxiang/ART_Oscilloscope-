@@ -347,5 +347,10 @@
         "type": "Ad9910Target"
       }
     }
-  ]
+  ],
+  "history": {
+    "enabled": true,
+    "interval_seconds": 5,
+    "flush_interval_seconds": 600
+  }
 }

@@ -14,9 +14,11 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import logging
+from collections.abc import Mapping
 
 from scope.application import ScopeApplication
 from scope.config.settings import SettingsStore
+from scope.history.config import load_history_config
 from scope.io.feedback_rpyc_server import DEFAULT_RPYC_HOST, DEFAULT_RPYC_PORT
 
 logger = logging.getLogger("scope")
@@ -123,6 +125,37 @@ def main(argv: list[str] | None = None) -> int:
     # 产品默认开启启动恢复：只恢复配置中的 measurements + feedback_workers，
     # 不应用 device 配置、不打开设备、绝不放行真实输出。Web 共用同一 store。
     settings = SettingsStore()
+    # 正式入口启动时读取一次历史配置；读取失败只禁用历史记录并记日志，
+    # 不阻塞实时服务与既有启动恢复。--mock 不启用历史记录（零建库/零写入）。
+    history_config = None
+    history_config_error = ""
+    if not args.mock:
+        try:
+            loaded = settings.load()
+            document = None
+            if isinstance(loaded, Mapping):
+                document = loaded.get("config")
+            if document is None:
+                document = getattr(loaded, "config", None)
+            history_config = load_history_config(
+                document if isinstance(document, Mapping) else loaded,
+            )
+        except Exception as exc:
+            history_config_error = str(exc) or type(exc).__name__
+            logger.error(
+                "读取历史记录配置失败，历史记录已禁用（不影响实时服务与启动恢复）: %s",
+                exc,
+            )
+        else:
+            logger.info(
+                "历史记录配置: enabled=%s directory=%s interval_seconds=%s "
+                "flush_interval_seconds=%s",
+                history_config.enabled, history_config.directory,
+                history_config.interval_seconds,
+                history_config.flush_interval_seconds,
+            )
+    else:
+        logger.info("模拟模式不记录历史测量数据（不创建/不更新历史库）")
     application = ScopeApplication(
         mock=args.mock,
         rpyc_enabled=not args.no_rpyc,
@@ -130,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
         rpyc_port=args.rpyc_port,
         settings=settings,
         restore_config_on_start=True,
+        history_config=history_config,
+        history_config_error=history_config_error,
     )
     try:
         web_app = create_web_app(application, settings=settings)

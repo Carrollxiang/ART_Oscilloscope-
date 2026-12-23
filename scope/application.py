@@ -21,6 +21,8 @@ from typing import Any, Optional
 
 from scope.config.settings import ConfigError, SettingsStore
 from scope.hardware import DeviceManager
+from scope.history.config import coerce_history_config
+from scope.history.recorder import HistoryRecorder, disabled_history_status
 from scope.io.feedback_command import FeedbackCommand, command_result_dto
 from scope.io.feedback_command_worker import FeedbackCommandWorker
 from scope.io.feedback_manager import FeedbackManager
@@ -47,6 +49,8 @@ logger = logging.getLogger(__name__)
 _ASYNC_JOIN_TIMEOUT_S = 5.0
 _LOOP_READY_TIMEOUT_S = 5.0
 _RESTORE_DEFAULT_TIMEOUT_S = 10.0
+# 正常退出时等待历史记录器封存尾段/刷盘/回收线程的上限；超时只进入状态/日志。
+_HISTORY_STOP_TIMEOUT_S = 5.0
 
 # 配置文档中的 MeasurementSpec 字段；name/channel_name 等展示字段与未知字段忽略。
 _MEASUREMENT_SPEC_FIELDS: tuple[str, ...] = (
@@ -199,6 +203,8 @@ class ScopeApplication:
         settings: Any = None,
         restore_config_on_start: bool = False,
         restore_timeout_s: float = _RESTORE_DEFAULT_TIMEOUT_S,
+        history_config: Any = None,
+        history_config_error: str = "",
     ):
         self.instance_id: str = uuid.uuid4().hex
         self.mock: bool = bool(mock)
@@ -224,6 +230,13 @@ class ScopeApplication:
         self._running = False
 
         self.event_bus = create_runtime_bus()
+
+        # 长期历史记录：构造时不启动线程、不建目录；仅显式 history_config 启用。
+        # --mock 不构造记录器（即使配置开启）；未配置默认禁用且不读取真实用户目录。
+        self._history_recorder: Optional[HistoryRecorder] = None
+        self._history_disabled_status: Optional[dict[str, Any]] = None
+        self._history_start_error: str = ""
+        self._init_history_config(history_config, history_config_error)
 
         # 测量服务：构造时即订阅 frame.raw，由专用线程消费。
         self._processor = MeasurementProcessor(self.event_bus, specs=[])
@@ -323,7 +336,123 @@ class ScopeApplication:
             "latest_fitted": latest_fitted,
             "feedback_status": feedback_status,
             "restore_status": self.restore_status(),
+            "history_status": self.history_status(),
         }
+
+    # ── 长期历史记录 ─────────────────────────────────────────────
+
+    def _init_history_config(
+        self, history_config: Any, history_config_error: str,
+    ) -> None:
+        """解析显式历史配置并（仅启用时）构造记录器；任何失败只禁用+记日志。"""
+        error_text = str(history_config_error or "")
+        if self.mock:
+            # 模拟运行绝不构造记录器/建库；reason 明确为 mock（优先于配置错误）。
+            self._history_disabled_status = disabled_history_status(reason="mock")
+            return
+        if history_config is None:
+            status = disabled_history_status(
+                reason="config_error" if error_text else "not_configured",
+            )
+            if error_text:
+                status["last_error"] = error_text
+            self._history_disabled_status = status
+            return
+        try:
+            config = coerce_history_config(history_config)
+        except Exception as exc:
+            logger.error("历史记录配置无效，历史记录已禁用: %s", exc)
+            status = disabled_history_status(reason="config_error")
+            status["last_error"] = str(exc) or type(exc).__name__
+            self._history_disabled_status = status
+            return
+        if config is None:
+            self._history_disabled_status = disabled_history_status(
+                reason="not_configured",
+            )
+            return
+        if not config.enabled:
+            # 配置显式关闭：不构造记录器、不建目录。
+            self._history_disabled_status = disabled_history_status(
+                reason="disabled", config=config,
+            )
+            return
+        try:
+            # 构造不启动线程/不建目录（订阅与线程在 start() 中建立）。
+            self._history_recorder = HistoryRecorder(self.event_bus, config)
+        except Exception as exc:
+            logger.exception("历史记录器构造失败，历史记录已禁用")
+            status = disabled_history_status(reason="start_failed", config=config)
+            status["last_error"] = f"{type(exc).__name__}: {exc}"
+            self._history_disabled_status = status
+
+    def history_status(self) -> dict[str, Any]:
+        """长期历史记录状态的安全副本；读取失败只记日志、不向调用方抛出。"""
+        recorder = self._history_recorder
+        if recorder is not None:
+            try:
+                status = recorder.status()
+            except Exception:
+                logger.exception("读取历史记录器状态失败")
+                status = None
+            if isinstance(status, Mapping):
+                return copy.deepcopy(dict(status))
+            return disabled_history_status(reason="start_failed")
+        if self._history_disabled_status is not None:
+            return copy.deepcopy(dict(self._history_disabled_status))
+        return disabled_history_status(reason="not_configured")
+
+    def _start_history_recorder(self) -> None:
+        """在实时生产者启动前订阅并启动记录器；失败不阻塞实时服务。"""
+        recorder = self._history_recorder
+        if recorder is None:
+            return
+        try:
+            started = bool(recorder.start())
+        except Exception as exc:
+            logger.exception("历史记录器启动异常；实时服务继续运行")
+            self._history_start_error = f"{type(exc).__name__}: {exc}"
+            # 防御：start() 若在部分资源已建立后抛出，回收其可能已启动的写线程。
+            try:
+                recorder.stop(timeout=1.0)
+            except Exception:
+                logger.exception("回收启动异常的历史记录器失败")
+            self._history_recorder = None
+            status = disabled_history_status(
+                reason="start_failed", config=recorder.config,
+            )
+            status["last_error"] = self._history_start_error
+            self._history_disabled_status = status
+            return
+        if not started:
+            try:
+                status = recorder.status()
+            except Exception:
+                status = {}
+            logger.error(
+                "历史记录器未能启动（实时服务继续运行）: reason=%s last_error=%s",
+                status.get("reason", ""), status.get("last_error", ""),
+            )
+
+    def _stop_history_recorder(self) -> None:
+        """实时生产者停止后，有界封存尾段/刷盘并等待记录与写盘线程退出。"""
+        recorder = self._history_recorder
+        if recorder is None:
+            return
+        try:
+            stopped = bool(recorder.stop(timeout=_HISTORY_STOP_TIMEOUT_S))
+        except Exception:
+            logger.exception("停止历史记录器异常（不影响实时链路清理）")
+            return
+        if not stopped:
+            try:
+                status = recorder.status()
+            except Exception:
+                status = {}
+            logger.error(
+                "历史记录器停止未完全确认（实时链路已先行停止）: %s",
+                status.get("last_error", ""),
+            )
 
     # ── 生命周期 ───────────────────────────────────────────────
 
@@ -345,6 +474,9 @@ class ScopeApplication:
                 self._feedback_status_queue = self.event_bus.subscribe(
                     "feedback.status", on_publish=self._latch_feedback_status,
                 )
+
+                # 记录器在测量处理器与启动恢复之前订阅并启动；失败只进入状态/日志。
+                self._start_history_recorder()
 
                 self._processor.start()
 
@@ -451,6 +583,12 @@ class ScopeApplication:
             self._config_worker.join()
         except Exception:
             logger.exception("等待设备线程退出失败")
+
+        # 7. 实时生产者全部停止后，再封存历史尾段并限时回收记录/写盘线程。
+        try:
+            self._stop_history_recorder()
+        except Exception:
+            logger.exception("停止历史记录器失败（不影响实时链路清理）")
 
         self._unsubscribe_latches()
 

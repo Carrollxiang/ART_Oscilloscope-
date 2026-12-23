@@ -14,6 +14,7 @@ import uuid
 RUNTIME_THREADS = frozenset({
     "scope-device", "art-acquire", "art-reconnect", "sim-trigger",
     "measurement-processor", "async-worker", "feedback-rpyc",
+    "history-recorder", "history-writer",
 })
 
 # 每个测试模块只有一个主分类；跨模块影响按需选择多个组或具体节点。
@@ -30,6 +31,10 @@ TEST_GROUPS = {
     "application": ("test_application.py",),
     "web": ("test_web.py", "test_display_decimation.py"),
     "phase2": ("test_phase2_web.py", "test_phase2_restore.py"),
+    "history": (
+        "test_history_recorder.py", "test_history_viewer.py",
+        "test_history_integration.py", "test_history_e2e.py",
+    ),
     "tooling": ("test_offline_tests.py",),
     "e2e-web": ("e2e/test_web_flow.py",),
     "e2e-art": ("e2e/test_art_acceptance.py",),

@@ -18,9 +18,17 @@ class MeasurementStatus:
 
     revision: int
     tag_versions: Mapping[str, int]
+    # 与 tag_versions 同一版本的完整不可变定义快照；历史记录等消费者按它关联定义。
+    # compare=False 保持既有仅按 revision/tag_versions 比较的调用方语义不变。
+    specs: tuple[MeasurementSpec, ...] = field(default=(), compare=False)
+    # 发布时的单调时钟时间（time.perf_counter 基准，与 FittedSnapshot.acquired_at 一致），
+    # 供历史记录等观察者按真实发布次序映射生效时间；
+    # 默认值使既有构造/测试仍可用，不参与比较。
+    timestamp: float = field(default_factory=time.perf_counter, compare=False, repr=False)
 
     def __post_init__(self):
         object.__setattr__(self, "tag_versions", MappingProxyType(dict(self.tag_versions)))
+        object.__setattr__(self, "specs", tuple(self.specs or ()))
 
 
 @dataclass(frozen=True)

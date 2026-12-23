@@ -295,11 +295,19 @@ class EventBus:
                 )
                 self._topics[topic] = []
 
-    def subscribe(self, topic: str, *, on_publish: Optional[Callable] = None) -> BoundedQueue:
+    def subscribe(
+        self,
+        topic: str,
+        *,
+        on_publish: Optional[Callable] = None,
+        maxsize: Optional[int] = None,
+    ) -> BoundedQueue:
         """
         订阅一个 topic。
         返回一个独立的新 BoundedQueue，调用方自行轮询。
         on_publish 在发布线程入队前同步执行，仅供有界状态锁存，禁止 I/O 或操作 worker。
+        maxsize 只覆盖**本订阅者**的队列容量（例如记录器需要更大的独立容量）；
+        其他订阅者仍使用 topic 默认容量。缺省保持原行为。
 
         Raises:
             KeyError: topic 未注册
@@ -310,8 +318,9 @@ class EventBus:
                     f'topic "{topic}" 未注册, 请先调用 register_topic()'
                 )
             cfg = self._topic_configs[topic]
+            queue_maxsize = cfg.maxsize if maxsize is None else max(int(maxsize), 1)
             q = BoundedQueue(
-                maxsize=cfg.maxsize, on_drop=cfg.on_drop, on_publish=on_publish,
+                maxsize=queue_maxsize, on_drop=cfg.on_drop, on_publish=on_publish,
                 name=f"{topic}-sub#{len(self._topics[topic])}",
             )
             self._topics[topic].append((q, cfg))

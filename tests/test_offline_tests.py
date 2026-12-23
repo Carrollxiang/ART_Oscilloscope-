@@ -46,6 +46,10 @@ def test_groups_reflect_qt_removal_and_migrated_boundaries():
     assert TEST_GROUPS["phase2"] == (
         "test_phase2_web.py", "test_phase2_restore.py",
     )
+    assert TEST_GROUPS["history"] == (
+        "test_history_recorder.py", "test_history_viewer.py",
+        "test_history_integration.py", "test_history_e2e.py",
+    )
     assert TEST_GROUPS["config"] == ("test_config_manager.py",)
     assert TEST_GROUPS["e2e-web"] == ("e2e/test_web_flow.py",)
     for stale in ("test_channel_panel.py", "test_measurement_panel.py",
@@ -58,7 +62,8 @@ def test_runner_thread_audit_covers_service_runtime_threads():
     from scripts.run_offline_tests import RUNTIME_THREADS
 
     assert {"scope-device", "sim-trigger", "measurement-processor",
-            "async-worker", "feedback-rpyc", "art-acquire"} <= RUNTIME_THREADS
+            "async-worker", "feedback-rpyc", "art-acquire",
+            "history-recorder", "history-writer"} <= RUNTIME_THREADS
 
 
 def test_runner_requires_scope_and_rejects_mixed_full_selection():
@@ -84,6 +89,10 @@ def test_runner_selects_groups_and_nodes_without_duplicate_execution():
     ]
     assert select_targets(["--group", "phase2"]) == [
         "tests/test_phase2_web.py", "tests/test_phase2_restore.py",
+    ]
+    assert select_targets(["--group", "history"]) == [
+        "tests/test_history_recorder.py", "tests/test_history_viewer.py",
+        "tests/test_history_integration.py", "tests/test_history_e2e.py",
     ]
     assert select_targets(["--group", "e2e-web"]) == ["tests/e2e/test_web_flow.py"]
     node = "tests/test_offline_tests.py::test_driver_and_remote_name_resolution_are_blocked"

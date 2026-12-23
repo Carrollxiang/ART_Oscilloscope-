@@ -123,7 +123,10 @@ class MeasurementProcessor:
                 )
                 versions[spec.tag] = revision if affected else self._status.tag_versions[spec.tag]
             self._specs = list(specs)
-            self._status = MeasurementStatus(revision, versions)
+            # 状态与完整定义快照在同一把锁内原子发布，版本号与 tag_versions 一致。
+            self._status = MeasurementStatus(
+                revision, versions, tuple(self._specs), time.perf_counter(),
+            )
             self._event_bus.publish("measurement.status", self._status)
             return self._status
 

@@ -285,6 +285,13 @@ def _validate_feedback_workers(value: Any, path: str = "feedback_workers") -> No
             _validate_mapping(target, _TARGET_TYPES, f"{item_path}.target")
 
 
+def _validate_history(value: Any, path: str = "history") -> None:
+    """校验 ``history`` 段；规则与 ``scope.history.config`` 共用同一权威。"""
+    from scope.history.config import validate_history_section
+
+    validate_history_section(value, path)
+
+
 def validate_config_document(doc: Any) -> dict:
     """校验并返回配置文档的独立深拷贝；不写文件、不触发任何应用行为。
 
@@ -303,6 +310,8 @@ def validate_config_document(doc: Any) -> dict:
         _validate_measurements(result["measurements"])
     if "feedback_workers" in result:
         _validate_feedback_workers(result["feedback_workers"])
+    if "history" in result:
+        _validate_history(result["history"])
     return result
 
 
