@@ -2,13 +2,15 @@
   "name": "art-oscilloscope-frontend",
   "private": true,
   "version": "0.1.0",
-  "description": "ART 数字示波器第一阶段 Vue 3 控制台（同源 SPA，无真实输出）",
+  "description": "ART 数字示波器第二阶段 Vue 3 控制台（同源 SPA：设备测试/重试与故障、完整测量与窗口、趋势与平台告警、反馈编辑与人工放行、配置恢复；真实输出由核心许可与人工放行决定）",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "typecheck": "vue-tsc --noEmit",
     "preview": "vite preview",
+    "test:observations": "node --experimental-strip-types --test scripts/observations.test.mjs",
+    "test:desktop": "node scripts/desktop.mjs",
     "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {

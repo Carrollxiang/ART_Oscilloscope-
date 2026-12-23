@@ -3,7 +3,7 @@
  * 设备面板：
  *  - “已生效设备摘要”只读展示 state.device（服务端权威）；
  *  - “设备草稿”是本地可编辑表单，状态推送不会回填覆盖；只有“重新读取配置”才会替换草稿；
- *  - “应用设备配置”是唯一发写请求的入口，只对 ok:true 且 outcome=applied 显示已应用。
+ *  - 测试只用草稿，重试只用生效配置。应用草稿时只对 ok:true 且 outcome=applied 显示已应用。
  */
 import { computed, ref } from 'vue';
 import NumberInput from './NumberInput.vue';
@@ -22,7 +22,9 @@ import {
   applyDevice,
   deviceDraftMatchesApplied,
   deviceValidation,
+  retryDevice,
   scope,
+  testDevice,
 } from '../store';
 import {
   acquisitionModeLabel,
@@ -41,6 +43,11 @@ import {
 const validation = computed(() => deviceValidation.value);
 const pending = computed(() => scope.deviceFeedback.phase === 'pending');
 const feedback = computed(() => scope.deviceFeedback);
+const testFeedback = computed(() => scope.deviceTestFeedback);
+const retryFeedback = computed(() => scope.deviceRetryFeedback);
+const testPending = computed(() => testFeedback.value.phase === 'pending');
+const retryPending = computed(() => retryFeedback.value.phase === 'pending');
+const anyPending = computed(() => pending.value || testPending.value || retryPending.value);
 const device = computed(() => scope.state?.device ?? null);
 const devInfo = computed(() =>
   describeDeviceState(device.value?.known === true, device.value?.state ?? ''),
@@ -144,9 +151,24 @@ function setRange(kind: RangeKind, ch: number, value: number | null): void {
   list[ch] = value === null || !Number.isFinite(value) ? Number.NaN : value;
 }
 
+const lastAction = ref('apply');
+
 async function onApply(): Promise<void> {
-  if (pending.value || !validation.value.ok || !scope.draftsReady) return;
+  if (anyPending.value || !validation.value.ok || !scope.draftsReady) return;
+  lastAction.value = 'apply';
   await applyDevice();
+}
+
+async function onTest(): Promise<void> {
+  if (anyPending.value || !validation.value.ok || !scope.draftsReady) return;
+  lastAction.value = 'device-test';
+  await testDevice();
+}
+
+async function onRetry(): Promise<void> {
+  if (anyPending.value) return;
+  lastAction.value = 'device-retry';
+  await retryDevice();
 }
 
 const phaseLabel = computed(() => {
@@ -164,9 +186,41 @@ const phaseLabel = computed(() => {
   }
 });
 
+const testPhaseLabel = computed(() => {
+  switch (testFeedback.value.phase) {
+    case 'pending':
+      return '等待测试结果';
+    case 'passed':
+      return '通讯测试通过';
+    case 'failed':
+      return '未通过 / 未执行';
+    case 'unknown':
+      return '结果未知';
+    default:
+      return '';
+  }
+});
+
+const retryPhaseLabel = computed(() => {
+  switch (retryFeedback.value.phase) {
+    case 'pending':
+      return '等待重试结果';
+    case 'accepted':
+      return '重试请求已完成';
+    case 'failed':
+      return '重试未成功';
+    case 'unknown':
+      return '结果未知';
+    default:
+      return '';
+  }
+});
+
 const draftBadge = computed<{ text: string; tone: Tone }>(() => {
   if (!scope.draftsReady) return { text: '草稿 · 读取中', tone: 'idle' };
   if (pending.value) return { text: '草稿 · 应用请求进行中', tone: 'info' };
+  if (testPending.value) return { text: '草稿 · 通讯测试进行中（未应用）', tone: 'info' };
+  if (retryPending.value) return { text: '草稿 · 重试连接进行中', tone: 'info' };
   if (!validation.value.ok) return { text: '草稿 · 有校验错误', tone: 'danger' };
   if (scope.lastAppliedDeviceSignature === null) return { text: '草稿 · 尚未在本页应用', tone: 'idle' };
   if (deviceDraftMatchesApplied.value) return { text: '草稿与上次成功应用一致', tone: 'ok' };
@@ -191,111 +245,78 @@ function onModeChange(event: Event): void {
 function onHwSlopeChange(event: Event): void {
   scope.deviceDraft.config.trigger_slope = (event.target as HTMLSelectElement).value;
 }
+
+const receipts = computed(() => [
+  { id: 'apply', label: '应用', phase: phaseLabel.value, value: feedback.value },
+  { id: 'device-test', label: '通讯测试', phase: testPhaseLabel.value, value: testFeedback.value },
+  { id: 'device-retry', label: '重试', phase: retryPhaseLabel.value, value: retryFeedback.value },
+]);
 </script>
 
 <template>
-  <section class="panel" data-testid="device-panel" aria-labelledby="device-panel-title">
-    <header class="panel-head">
-      <div class="panel-heading">
-        <span class="section-index" aria-hidden="true">01</span>
-        <div>
-          <h2 id="device-panel-title" class="panel-title">设备配置 <span class="title-sub">草稿 → 显式应用</span></h2>
-          <p class="panel-desc">
-            编辑只会修改本地草稿；点击“应用设备配置”才会经 ConfigControl / ConfigWorker 生效。服务端状态推送不会回填覆盖草稿，只有“重新读取配置”才会替换草稿。
+  <section class="device-tools tools-grid" data-testid="device-panel" aria-label="采集设置">
+    <article class="surface tool-pane">
+      <header class="instrument-bar grain">
+        <h2>采集草稿</h2>
+        <span :class="'state-' + draftBadge.tone" data-testid="device-draft-state">{{ draftBadge.text }}</span>
+        <span class="grow"></span>
+        <span class="quiet">修改后需显式应用</span>
+      </header>
+      <div class="scroll-pane device-fields">
+        <div
+          v-if="device?.known && device.requires_attention"
+          class="fault-region"
+          data-testid="device-fault"
+          :data-incident-id="device.incident_id"
+          :data-recovery-attempt="device.recovery_attempt"
+          role="alert"
+          aria-live="assertive"
+        >
+          <div class="fault-head">
+            <span class="fault-mark" aria-hidden="true">!</span>
+            <div class="fault-title">
+              <strong>硬件故障 · 需要人工关注</strong>
+              <span class="fault-incident mono" data-testid="device-fault-incident">
+                事件 #{{ device.incident_id || '（服务端未提供 incident_id）' }}
+              </span>
+            </div>
+            <span class="badge badge-danger" data-testid="device-fault-state">设备状态 {{ devInfo.code }}</span>
+          </div>
+          <p class="fault-message" data-testid="device-fault-message">
+            {{ device.message || '服务端标记 requires_attention，但未提供故障说明；请以设备状态与日志为准。' }}
           </p>
-        </div>
-      </div>
-      <div class="panel-badges">
-        <span class="badge" :class="`tone-${draftBadge.tone}`" data-testid="device-draft-state">{{ draftBadge.text }}</span>
-      </div>
-    </header>
+          <p class="fault-hint" data-testid="device-fault-log-hint">
+            故障事件已记录到服务端硬件 journal / 日志，请查看日志与硬件接线后再人工重试。核心最多自动重连一次；恢复后仍需重新手动放行真实输出。
+            <template v-if="device.recovery_attempt"> 本次已尝试恢复 {{ device.recovery_attempt }} 次。</template>
 
-    <div class="active-summary" data-testid="active-device-summary" aria-label="已生效设备摘要">
-      <div class="subhead">
-        <h3 class="group-title">已生效设备摘要 <span class="tiny">来自服务端状态 · 只读 · 与草稿分离</span></h3>
-        <span v-if="device?.known" class="tiny">读取于 {{ formatClock(scope.stateLoadedAt) }}</span>
-      </div>
-
-      <div v-if="!device || !device.known" class="empty-hint" data-testid="active-device-unknown">
-        设备状态未知（未从服务端确认），因此没有可展示的已生效摘要。不会默认成 HEALTHY 或 STOPPED。
-      </div>
-      <template v-else>
-        <div class="summary-line">
-          <span class="state-badge" :class="`tone-${devInfo.tone}`" data-testid="active-device-state">
-            <span class="state-code">{{ devInfo.code }}</span>
-            <span class="state-label">{{ devInfo.label }}</span>
-          </span>
-          <span class="summary-msg">{{ device.message || '（无状态说明）' }}</span>
-        </div>
-
-        <div v-if="device.active" class="active-grid" data-testid="active-device-config">
-          <div class="active-item">
-            <span class="active-key">设备名</span>
-            <span class="active-val">{{ device.active.device_name || '—' }}</span>
-          </div>
-          <div class="active-item">
-            <span class="active-key">AI 通道</span>
-            <span class="active-val mono">{{ device.active.ai_channels || '—' }}</span>
-          </div>
-          <div class="active-item">
-            <span class="active-key">采样率</span>
-            <span class="active-val mono">{{ formatNumber(device.active.sample_rate) }} Sa/s</span>
-          </div>
-          <div class="active-item">
-            <span class="active-key">帧长度</span>
-            <span class="active-val mono">{{ device.active.record_length }} 点 · {{ activeDurationText }}</span>
-          </div>
-          <div class="active-item">
-            <span class="active-key">采集模式</span>
-            <span class="active-val">{{ acquisitionModeLabel(device.active.acquisition_mode) }}</span>
-          </div>
-          <div class="active-item">
-            <span class="active-key">接地方式</span>
-            <span class="active-val">{{ device.active.terminal_config ? terminalLabel(device.active.terminal_config) : '—' }}</span>
-          </div>
-          <div class="active-item">
-            <span class="active-key">读取超时</span>
-            <span class="active-val mono">{{ device.active.read_timeout ? `${device.active.read_timeout} s` : '—' }}</span>
-          </div>
-          <div class="active-item">
-            <span class="active-key">ART 触发源</span>
-            <span class="active-val mono">{{ device.active.trigger_source || '—（未启用/不适用）' }}</span>
-          </div>
-          <div class="active-item">
-            <span class="active-key">ART 触发斜率 / 电平</span>
-            <span class="active-val mono">
-              {{ device.active.trigger_slope ? slopeLabel(device.active.trigger_slope) : '—' }} /
-              {{ device.active.trigger_source ? `${formatNumber(device.active.trigger_level)} V` : '—' }}
+          </p>
+          <div class="fault-actions">
+            <button
+              type="button"
+              class="key"
+              data-testid="device-fault-retry"
+              :disabled="anyPending"
+              title="POST /api/device/retry {}：使用最近已生效配置重试连接，不读取页面草稿"
+              @click="onRetry"
+            >
+              <span v-if="retryPending" class="spinner" aria-hidden="true"></span>
+              {{ retryPending ? '正在重试…' : '人工重试连接（使用最近生效配置）' }}
+            </button>
+            <span class="action-hint">
+              重试不读取当前草稿；是否恢复以权威设备状态为准。
             </span>
           </div>
         </div>
-        <div v-else class="empty-hint" data-testid="active-device-none">
-          尚无已生效配置（尚未应用或设备尚未启动）。当前状态：{{ devInfo.code }} · {{ devInfo.label }}。
-        </div>
-
-        <p class="summary-foot">
-          设备代次 {{ device.generation }} · 来源 {{ sourceLabel(device.source) || '未知' }} · 配置版本 v{{ device.config_revision }}。
-          生效摘要为软件提交值，不代表硬件读回；配置是否真正生效以服务端状态与回执为准。
-          <template v-if="device.source === 'simulator'"> 模拟模式下核心把摘要设备名记为“模拟器”，ART 专属字段留空属正常；草稿中的设备名等仅用于后续 ART 配置。</template>
-          <template v-if="device.requires_attention"> 当前状态需要人工关注。</template>
-        </p>
-      </template>
-    </div>
-
-    <form class="draft-form" data-testid="device-draft-form" novalidate @submit.prevent="onApply">
-      <fieldset class="form-fieldset" :disabled="pending || !scope.draftsReady">
-        <legend class="sr-only">设备草稿（仅本地，未应用）</legend>
-
-        <div v-if="scope.deviceLoadNotes.length" class="note-box" data-testid="device-load-notes">
-          <strong>草稿回填提示：</strong>
-          <ul>
-            <li v-for="note in scope.deviceLoadNotes" :key="note">{{ note }}</li>
-          </ul>
-        </div>
-
-        <div class="form-group">
-          <h3 class="group-title">ART 参数 <span class="tiny">art_params · 完整 7 个字段</span></h3>
-          <div class="form-grid">
+        <fieldset data-testid="device-draft-form" :disabled="anyPending || !scope.draftsReady">
+          <legend class="sr-only">设备与采集参数</legend>
+          <div v-if="scope.deviceLoadNotes.length" class="note-box" data-testid="device-load-notes">
+            <strong>草稿回填提示：</strong>
+            <ul>
+              <li v-for="note in scope.deviceLoadNotes" :key="note">{{ note }}</li>
+            </ul>
+          </div>
+          <div class="section-line"><h3>硬件连接</h3><span class="quiet">AI 通道按连续编号填写，例如 ai0:15</span></div>
+          <div class="sampling-grid">
             <div class="field">
               <label for="device-name">设备名 <span class="req" aria-hidden="true">*</span></label>
               <input
@@ -309,7 +330,6 @@ function onHwSlopeChange(event: Event): void {
                 aria-required="true"
               />
             </div>
-
             <div class="field">
               <label for="ai-channels">AI 通道 <span class="req" aria-hidden="true">*</span></label>
               <input
@@ -320,17 +340,12 @@ function onHwSlopeChange(event: Event): void {
                 data-testid="ai-channels"
                 autocomplete="off"
                 placeholder="ai0:15"
-                aria-describedby="ai-channels-hint"
                 aria-required="true"
                 @input="onAiChannelsInput"
               />
-              <p id="ai-channels-hint" class="field-hint">
-                连续 0-based 范围，如 ai0:15。channels_enabled 自动同步为 {{ channelsText }}。
-              </p>
             </div>
-
             <div class="field">
-              <label for="terminal-config">接地方式（terminal_config）</label>
+              <label for="terminal-config">接地方式</label>
               <select
                 id="terminal-config"
                 class="input"
@@ -344,7 +359,6 @@ function onHwSlopeChange(event: Event): void {
                 <option v-for="item in TERMINAL_CONFIGS" :key="item" :value="item">{{ terminalLabel(item) }}</option>
               </select>
             </div>
-
             <div class="field">
               <label for="read-timeout">读取超时 <span class="unit">s</span></label>
               <NumberInput
@@ -356,64 +370,10 @@ function onHwSlopeChange(event: Event): void {
                 :step="0.5"
                 placeholder="5"
               />
-              <p class="field-hint">范围 (0, 60] 秒。</p>
-            </div>
-
-            <div class="field">
-              <label for="art-trigger-source">ART 触发源</label>
-              <input
-                id="art-trigger-source"
-                v-model="scope.deviceDraft.params.trigger_source"
-                class="input mono"
-                type="text"
-                list="art-trigger-options"
-                data-testid="art-trigger-source"
-                autocomplete="off"
-                placeholder="ai12（留空关闭触发）"
-                aria-describedby="art-trigger-hint"
-                @input="onTriggerSourceInput"
-              />
-              <datalist id="art-trigger-options">
-                <option v-for="ch in channels" :key="ch" :value="`ai${ch}`">{{ channelLabel(ch) }}</option>
-              </datalist>
-              <p id="art-trigger-hint" class="field-hint">
-                连续模式必须属于启用通道（如 ai{{ channels.length ? channels[0] : '0' }}）或留空；有限模式可填写外部触发源，由权威路径校验。
-              </p>
-            </div>
-
-            <div class="field">
-              <label for="art-trigger-slope">ART 触发斜率</label>
-              <select
-                id="art-trigger-slope"
-                class="input"
-                data-testid="art-trigger-slope"
-                :value="scope.deviceDraft.params.trigger_slope"
-                @change="onArtSlopeChange"
-              >
-                <option v-if="!isKnownSlope(scope.deviceDraft.params.trigger_slope)" :value="scope.deviceDraft.params.trigger_slope">
-                  未识别：{{ scope.deviceDraft.params.trigger_slope || '（空）' }}
-                </option>
-                <option v-for="item in TRIGGER_SLOPES" :key="item" :value="item">{{ slopeLabel(item) }}</option>
-              </select>
-            </div>
-
-            <div class="field">
-              <label for="art-trigger-level">ART 触发电平 <span class="unit">V</span></label>
-              <NumberInput
-                id="art-trigger-level"
-                v-model="scope.deviceDraft.params.trigger_level"
-                data-testid="art-trigger-level"
-                :step="0.1"
-                placeholder="1.0"
-              />
             </div>
           </div>
-          <p v-if="triggerNote" class="note-inline" data-testid="trigger-auto-note" role="status">{{ triggerNote }}</p>
-        </div>
-
-        <div class="form-group">
-          <h3 class="group-title">采集配置 <span class="tiny">DeviceConfig · 完整 10 个字段</span></h3>
-          <div class="form-grid">
+          <div class="section-line"><h3>采样</h3><span class="quiet">采样率、时长和记录长度联动</span></div>
+          <div class="sampling-grid">
             <div class="field">
               <label for="sample-rate">采样率 <span class="unit">Sa/s</span></label>
               <NumberInput
@@ -426,9 +386,7 @@ function onHwSlopeChange(event: Event): void {
                 placeholder="30000"
                 @update:model-value="onSampleRateInput"
               />
-              <p class="field-hint">范围 (0, 250000] Sa/s。</p>
             </div>
-
             <div class="field">
               <label for="duration">时长 <span class="unit">s</span></label>
               <NumberInput
@@ -441,9 +399,7 @@ function onHwSlopeChange(event: Event): void {
                 placeholder="0.5"
                 @update:model-value="onDurationInput"
               />
-              <p class="field-hint">时长与记录长度联动；范围 (0, 60] 秒。</p>
             </div>
-
             <div class="field">
               <label for="record-length">记录长度 <span class="unit">点/帧</span></label>
               <NumberInput
@@ -456,9 +412,7 @@ function onHwSlopeChange(event: Event): void {
                 placeholder="15000"
                 @update:model-value="onRecordLengthInput"
               />
-              <p class="field-hint">整数，≥ 2 且不超过 采样率 × 60。</p>
             </div>
-
             <div class="field">
               <label for="acquisition-mode">采集模式</label>
               <select
@@ -472,13 +426,59 @@ function onHwSlopeChange(event: Event): void {
                   未识别：{{ scope.deviceDraft.config.acquisition_mode || '（空）' }}
                 </option>
                 <option v-for="item in ACQUISITION_MODES" :key="item" :value="item">
-                  {{ item === 'continuous' ? 'continuous · 连续（软件触发分帧）' : 'finite · 有限（硬件触发每帧重建）' }}
+                  {{ item === 'continuous' ? '连续 · 软件分帧' : '有限 · 硬件触发' }}
                 </option>
               </select>
             </div>
-
+          </div>
+          <div class="section-line"><h3>触发</h3><span class="quiet">连续模式下，ART 触发源可留空或选用已启用的通道</span></div>
+          <div class="sampling-grid trigger-grid">
+            <span class="quiet">ART</span>
             <div class="field">
-              <label for="hw-trigger-source">硬件触发通道 <span class="tiny">config.trigger_source</span></label>
+              <label for="art-trigger-source">ART 触发源</label>
+              <input
+                id="art-trigger-source"
+                v-model="scope.deviceDraft.params.trigger_source"
+                class="input mono"
+                type="text"
+                list="art-trigger-options"
+                data-testid="art-trigger-source"
+                autocomplete="off"
+                placeholder="ai12（留空关闭触发）"
+                @input="onTriggerSourceInput"
+              />
+              <datalist id="art-trigger-options">
+                <option v-for="ch in channels" :key="ch" :value="`ai${ch}`">{{ channelLabel(ch) }}</option>
+              </datalist>
+            </div>
+            <div class="field">
+              <label for="art-trigger-slope">触发边沿</label>
+              <select
+                id="art-trigger-slope"
+                class="input"
+                data-testid="art-trigger-slope"
+                :value="scope.deviceDraft.params.trigger_slope"
+                @change="onArtSlopeChange"
+              >
+                <option v-if="!isKnownSlope(scope.deviceDraft.params.trigger_slope)" :value="scope.deviceDraft.params.trigger_slope">
+                  未识别：{{ scope.deviceDraft.params.trigger_slope || '（空）' }}
+                </option>
+                <option v-for="item in TRIGGER_SLOPES" :key="item" :value="item">{{ slopeLabel(item) }}</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="art-trigger-level">触发电平 <span class="unit">V</span></label>
+              <NumberInput
+                id="art-trigger-level"
+                v-model="scope.deviceDraft.params.trigger_level"
+                data-testid="art-trigger-level"
+                :step="0.1"
+                placeholder="1.0"
+              />
+            </div>
+            <span class="quiet">硬件</span>
+            <div class="field">
+              <label for="hw-trigger-source">硬件触发通道</label>
               <NumberInput
                 id="hw-trigger-source"
                 v-model="scope.deviceDraft.config.trigger_source"
@@ -489,11 +489,9 @@ function onHwSlopeChange(event: Event): void {
                 inputmode="numeric"
                 placeholder="0"
               />
-              <p class="field-hint">0–15 的整数；0 通常表示不启用有限硬件触发（由底层语义解释）。</p>
             </div>
-
             <div class="field">
-              <label for="hw-trigger-slope">硬件触发斜率</label>
+              <label for="hw-trigger-slope">触发边沿</label>
               <select
                 id="hw-trigger-slope"
                 class="input"
@@ -507,9 +505,8 @@ function onHwSlopeChange(event: Event): void {
                 <option v-for="item in TRIGGER_SLOPES" :key="item" :value="item">{{ slopeLabel(item) }}</option>
               </select>
             </div>
-
             <div class="field">
-              <label for="hw-trigger-level">硬件触发电平 <span class="unit">V</span></label>
+              <label for="hw-trigger-level">触发电平 <span class="unit">V</span></label>
               <NumberInput
                 id="hw-trigger-level"
                 v-model="scope.deviceDraft.config.trigger_level"
@@ -518,32 +515,91 @@ function onHwSlopeChange(event: Event): void {
                 placeholder="0.0"
               />
             </div>
-
-            <div class="field field-wide">
-              <span class="label-like">通道范围（channels_enabled）</span>
-              <div class="readonly-box mono" data-testid="channels-enabled-summary">{{ channelsText }}</div>
-              <p class="field-hint">
-                由 AI 通道同步为连续 0-based 列表，不可独立编辑。应用/保存时会与 AI 通道一并写入完整 DeviceConfig。
-              </p>
-            </div>
           </div>
+          <p v-if="triggerNote" class="note-inline" data-testid="trigger-auto-note" role="status">{{ triggerNote }}</p>
+        </fieldset>
+        <div v-if="!validation.ok" class="error-box" data-testid="device-validation" role="alert">
+          <strong>设备草稿校验未通过（不会发送请求）：</strong>
+          <ul>
+            <li v-for="error in validation.errors" :key="error">{{ error }}</li>
+          </ul>
         </div>
-
-        <details class="ranges-details" data-testid="channel-ranges">
-          <summary>
-            通道量程（vertical_ranges / channel_min_vals / channel_max_vals）
-            <span class="tiny">{{ channels.length }} 路可编辑 · 已有数组条目保留，缺失按默认补齐</span>
-          </summary>
-          <div v-if="channels.length === 0" class="empty-hint">输入合法 AI 通道后显示通道量程。</div>
-          <div v-else class="table-wrap">
-            <table class="dense-table range-table">
+        <section class="applied-device" data-testid="active-device-summary" aria-label="已生效设备摘要">
+          <div class="section-line">
+            <h3>已生效配置</h3>
+            <strong v-if="device?.known" :class="'state-' + devInfo.tone" data-testid="active-device-state">{{ devInfo.code }} · {{ devInfo.label }}</strong>
+            <span class="grow"></span>
+            <span v-if="device?.known" class="quiet">{{ sourceLabel(device.source) }} · v{{ device.config_revision }} · 读取于 {{ formatClock(scope.stateLoadedAt) }}</span>
+          </div>
+          <p v-if="!device?.known" class="quiet" data-testid="active-device-unknown">设备状态尚未确认。</p>
+          <div v-else-if="device.active" class="active-params" data-testid="active-device-config">
+            <span><b>设备</b>{{ device.active.device_name || '—' }} · {{ device.active.ai_channels }}</span>
+            <span><b>采样</b>{{ formatNumber(device.active.sample_rate) }} Sa/s · {{ device.active.record_length }} 点 · {{ activeDurationText }}</span>
+            <span><b>模式</b>{{ acquisitionModeLabel(device.active.acquisition_mode) }}</span>
+            <span><b>接地</b>{{ device.active.terminal_config ? terminalLabel(device.active.terminal_config) : '—' }}</span>
+            <span><b>ART 触发</b>{{ device.active.trigger_source || '—' }}
+              <template v-if="device.active.trigger_source"> · {{ slopeLabel(device.active.trigger_slope) }} · {{ formatNumber(device.active.trigger_level) }} V</template>
+            </span>
+            <span><b>超时</b>{{ device.active.read_timeout ? device.active.read_timeout + ' s' : '—' }}</span>
+          </div>
+          <p v-else class="quiet" data-testid="active-device-none">尚无已生效配置。上方参数为本地草稿。</p>
+        </section>
+      </div>
+      <footer class="pane-foot">
+        <button
+          type="button"
+          class="key"
+          data-testid="device-retry"
+          :disabled="anyPending"
+          title="POST /api/device/retry {}：使用最近已生效配置重试连接，不读取页面草稿"
+          @click="onRetry"
+        >
+          <span v-if="retryPending" class="spinner" aria-hidden="true"></span>
+          {{ retryPending ? '正在重试…' : '重试连接 · 生效配置' }}
+        </button>
+        <span class="grow"></span>
+        <button
+          type="button"
+          class="key"
+          data-testid="device-test"
+          :disabled="anyPending || !scope.draftsReady || !validation.ok"
+          :title="!validation.ok ? '请先修正设备草稿校验错误' : 'POST /api/device/test：按当前草稿测试硬件通讯，不应用配置、不改变设备代次'"
+          @click="onTest"
+        >
+          <span v-if="testPending" class="spinner" aria-hidden="true"></span>
+          {{ testPending ? '正在测试通讯…' : '测试硬件通讯 · 草稿' }}
+        </button>
+        <button
+          type="button" @click="onApply"
+          class="key locate-key"
+          data-testid="apply-device"
+          :disabled="anyPending || !scope.draftsReady || !validation.ok"
+          :title="!validation.ok ? '请先修正设备草稿校验错误' : '显式应用当前设备草稿'"
+        >
+          <span v-if="pending" class="spinner" aria-hidden="true"></span>
+          {{ pending ? '正在应用…' : '应用设备配置' }}
+        </button>
+      </footer>
+    </article>
+    <aside class="surface tool-pane" data-testid="channel-ranges">
+      <header class="instrument-bar grain">
+        <h2>通道量程</h2>
+        <span class="quiet">{{ channels.length }} 路 · 草稿</span>
+        <span class="grow"></span>
+        <span class="quiet">单位 V</span>
+      </header>
+      <fieldset class="scroll-pane range-fields" :disabled="anyPending || !scope.draftsReady">
+        <legend class="sr-only">各通道量程与上下限</legend>
+        <p v-if="!channels.length" class="empty-note">输入有效的 AI 通道后编辑量程。</p>
+          <div v-else class="range-scroll">
+            <table class="instrument-table">
               <caption class="sr-only">当前启用通道的垂直量程与电压上下限</caption>
               <thead>
                 <tr>
                   <th scope="col">通道</th>
-                  <th scope="col">垂直量程 vertical_ranges (V)</th>
-                  <th scope="col">下限 channel_min_vals (V)</th>
-                  <th scope="col">上限 channel_max_vals (V)</th>
+                  <th scope="col">量程 / V</th>
+                  <th scope="col">下限 / V</th>
+                  <th scope="col">上限 / V</th>
                 </tr>
               </thead>
               <tbody>
@@ -584,75 +640,34 @@ function onHwSlopeChange(event: Event): void {
               </tbody>
             </table>
           </div>
-          <p class="field-hint range-hint">
-            默认量程：vertical_ranges 5 V、channel_min_vals −10 V、channel_max_vals 10 V。保留已加载数组中超出当前通道的条目，不做截断。
-          </p>
-        </details>
-
-        <div v-if="!validation.ok" class="error-box" data-testid="device-validation" role="alert">
-          <strong>设备草稿校验未通过（不会发送请求）：</strong>
-          <ul>
-            <li v-for="error in validation.errors" :key="error">{{ error }}</li>
-          </ul>
-        </div>
       </fieldset>
-
-      <div class="action-row">
-        <button
-          type="submit"
-          class="btn btn-primary"
-          data-testid="apply-device"
-          :disabled="pending || !scope.draftsReady || !validation.ok"
-          :title="!validation.ok ? '请先修正设备草稿校验错误' : '显式应用当前设备草稿'"
-        >
-          <span v-if="pending" class="spinner" aria-hidden="true"></span>
-          {{ pending ? '正在应用…' : '应用设备配置' }}
-        </button>
-        <span class="action-hint">
-          显式写入：仅此按钮发送 <code>POST /api/device/apply</code>（完整 7 个 art_params + 10 个 DeviceConfig 字段）。
-        </span>
+      <footer class="pane-foot range-summary" data-testid="channels-enabled-summary">{{ channelsText }}</footer>
+    </aside>
+    <div v-show="receipts.some(r => r.value.phase !== 'idle')" class="surface device-receipts">
+      <div class="receipt-tabs" v-if="receipts.filter(r => r.value.phase !== 'idle').length > 1">
+        <template v-for="r of receipts" :key="r.id">
+          <button v-if="r.value.phase !== 'idle'" class="small-key" :aria-pressed="lastAction === r.id" @click="lastAction = r.id">{{ r.label }}</button>
+        </template>
       </div>
-    </form>
-
-    <div
-      class="result-box"
-      :class="`result-${feedback.phase}`"
-      data-testid="apply-result"
-      :data-phase="feedback.phase"
-      role="status"
-      aria-live="polite"
-    >
-      <template v-if="feedback.phase === 'idle'">
-        <span class="result-idle">
-          尚未在本页应用配置。应用成功后会刷新“已生效设备摘要”；草稿保持原样，不会被状态回填覆盖。
-        </span>
-      </template>
-      <template v-else>
+      <div v-for="{ id, label, value, phase } of receipts" v-show="lastAction === id" :key="id"
+        :class="['result-box', 'result-' + value.phase]" :data-testid="id + '-result'" :data-phase="value.phase"
+        :data-outcome="value.outcome || ''" role="status">
         <div class="result-head">
-          <span class="result-badge">{{ phaseLabel }}</span>
-          <span v-if="feedback.phase === 'pending'" class="result-meta mono" data-testid="apply-pending-request">
-            请求 #{{ feedback.localRequestId }} · 等待应用结果…
-          </span>
+          <span class="result-badge">{{ label }} · {{ phase }}</span>
+          <span v-if="value.phase === 'pending'" :data-testid="id + '-pending-request'" class="result-meta mono">请求 #{{ value.localRequestId }}</span>
           <span v-else class="result-meta mono">
-            <template v-if="feedback.requestId">请求 #{{ feedback.requestId }}</template>
-            <template v-else-if="feedback.localRequestId">本地请求 #{{ feedback.localRequestId }}</template>
-            <template v-if="feedback.changeId !== null"> · change #{{ feedback.changeId }}</template>
-            <template v-if="feedback.outcome"> · outcome {{ feedback.outcome }}</template>
-            <template v-if="feedback.errorCode"> · {{ feedback.errorCode }}</template>
-            <template v-if="feedback.httpStatus !== null"> · HTTP {{ feedback.httpStatus }}</template>
+            <template v-if="value.requestId || value.localRequestId">请求 #{{ value.requestId || value.localRequestId }}</template>
+            <template v-if="value.changeId !== null"> · change #{{ value.changeId }}</template>
+            <template v-if="value.outcome"> · outcome {{ value.outcome }}</template>
+            <template v-if="value.errorCode"> · {{ value.errorCode }}</template>
+            <template v-if="value.httpStatus !== null"> · HTTP {{ value.httpStatus }}</template>
           </span>
         </div>
-        <p class="result-message">{{ feedback.message }}</p>
-        <p v-if="feedback.phase === 'pending'" class="result-note">
-          等待服务端完成回执；期间不重复发送，也不会自动重试写请求。回执到达后显示服务端请求编号。
-        </p>
-        <p v-if="feedback.phase === 'unknown'" class="result-note">
-          已自动重读 GET /api/state；未自动重试应用请求。请根据最新设备状态与摘要判断是否需要再次显式应用。
-        </p>
-        <p v-if="feedback.phase === 'failed'" class="result-note">
-          草稿保留且未被标记为已生效；请根据 message / outcome 修正草稿后再显式应用。
-        </p>
-      </template>
+        <span class="result-message" :data-testid="id + '-message'">{{ value.message }}</span>
+        <span v-if="value.phase === 'unknown'" class="result-note"> 已重读设备状态，未自动重试。请核对实际生效配置。</span>
+        <span v-else-if="value.phase === 'passed'" class="result-note"> 仅通讯测试通过，未应用草稿。</span>
+        <span v-else-if="value.phase === 'accepted'" class="result-note"> 请核对设备状态，真实输出仍需人工放行。</span>
+      </div>
     </div>
   </section>
 </template>

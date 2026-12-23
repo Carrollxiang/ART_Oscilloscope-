@@ -1,5 +1,5 @@
 /**
- * 与 scope/web.py 固定的第一阶段 HTTP / WebSocket DTO 契约。
+ * 与 scope/web.py 固定的 HTTP / WebSocket DTO 契约（第一阶段 + 第二阶段）。
  * 这里只描述浏览器真正消费的字段；未知字段由草稿层原样保留。
  */
 
@@ -118,13 +118,123 @@ export interface FittedSnapshotDto {
   plateau_quality: Record<string, PlateauQualityDto>;
 }
 
-/* ── 反馈（第一阶段只读展示，不提供编辑/放行） ───────────── */
+/* ── 反馈 ─────────────────────────────────────────────── */
+
+export interface PidConfigDto {
+  preset_value: number;
+  kp: number;
+  ki: number;
+  kd: number;
+  i_limit: number;
+  output_limit: number;
+  window_size: number;
+  deadband: number;
+  max_error_ratio: number;
+  trend_window: number;
+}
+
+export type TargetType = 'Ad9910Target' | 'RtmqTarget' | 'DACTarget';
+
+/** target_to_dict 的 DTO；type 字段区分目标类型。 */
+export interface TargetDto {
+  type: TargetType;
+  ip: string;
+  port: number;
+  device_id?: number;
+  profile?: number;
+  card_index?: number;
+  sbg_channel?: number;
+  scale?: number;
+  [key: string]: unknown;
+}
+
+/** GET /api/feedback 的完整编辑数据（权威对象，非实时状态）。 */
+export interface FeedbackEditWorkerDto {
+  worker_id: string;
+  measurement_key: string;
+  status: string;
+  pid_revision: number;
+  pid_config: PidConfigDto;
+  target: TargetDto | null;
+}
+
+export interface FeedbackListDto {
+  ok?: boolean;
+  workers: FeedbackEditWorkerDto[];
+  running_count?: number;
+  total_count?: number;
+}
+
+/** state.feedback.workers[] 的实时状态（字段缺失时由 normalize 保留保守默认）。 */
+export interface FeedbackLiveWorkerDto {
+  worker_id: string;
+  status: string;
+  measurement_key: string;
+  last_value: number | null;
+  last_error: number | null;
+  errors_std: number;
+  errors_count: number;
+  frames_processed: number;
+  preset_value: number;
+  deadband: number;
+  kp: number;
+  ki: number;
+  kd: number;
+  output_limit: number;
+  i_limit: number;
+  window_size: number;
+  max_error_ratio: number;
+  trend_window: number;
+  chain_type: string;
+  target_info: string;
+  sender_error: string;
+  stop_reason: string;
+  frames_skipped: number;
+  frames_coalesced: number;
+  pid_revision: number;
+}
 
 export interface FeedbackStateDto {
   known: boolean;
   running_count?: number;
   total_count?: number;
-  workers?: unknown[];
+  workers?: FeedbackLiveWorkerDto[];
+}
+
+/** 反馈命令统一回执（add/update_pid/update_target/pause/resume/remove/load_batch）。 */
+export interface FeedbackCommandResponse {
+  ok?: boolean;
+  action?: string;
+  worker_id?: string | null;
+  request_id?: string | null;
+  change_id?: number | null;
+  error_code?: string | null;
+  message?: string;
+  [key: string]: unknown;
+}
+
+/* ── 配置恢复 / state.restore ──────────────────────────── */
+
+export interface RestoreStateDto {
+  known: boolean;
+  restore_id: number;
+  source: string;
+  phase: string;
+  outcome: string;
+  message: string;
+  measurement_revision: number | null;
+}
+
+/** POST /api/config/restore 的响应体。 */
+export interface ConfigRestoreResponse {
+  ok?: boolean;
+  restore_id?: number;
+  outcome?: string;
+  message?: string;
+  measurement_revision?: number | null;
+  measurement?: MeasurementSubmitResponse | null;
+  feedback?: FeedbackCommandResponse | null;
+  [key: string]: unknown;
 }
 
 /* ── 状态 ─────────────────────────────────────────────── */
@@ -138,6 +248,7 @@ export interface StateDto {
   measurement: MeasurementStateDto;
   latest_fitted: FittedSnapshotDto | null;
   feedback: FeedbackStateDto;
+  restore: RestoreStateDto;
 }
 
 export interface WaveformChannelDto {

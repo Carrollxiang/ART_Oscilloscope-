@@ -4,15 +4,30 @@
  * 所有信息来自权威 state 投影；未知一律显示“未知”，不默认为健康/空闲。
  */
 import { computed } from 'vue';
-import { connectionInfo, scope } from '../store';
+import { connectionInfo, reconnectStream, scope } from '../store';
 import {
-  describeDeviceState,
-  modeInfo,
-  sourceLabel,
-  formatAgeSeconds,
-  formatClock,
-  type Tone,
-} from '../format';
+  desk, goToWorker, issueGroups, openTool, pageTitles, showPage, toolTitles, type Tool,
+} from '../workspace';
+import { describeDeviceState, modeInfo } from '../format';
+
+const headerTools: { id: Tool; hint: string; icon: string }[] = [
+  {
+    id: 'device', hint: '设置采样率、量程与触发，测试设备通讯',
+    icon: 'M3 7h3m5 0h10M3 17h10m5 0h3M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm7 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z',
+  },
+  {
+    id: 'measurements', hint: '在波形上调整测量窗口，编辑标量、比值和平台检查',
+    icon: 'M7 3H4v18h3M17 3h3v18h-3M7 13h2l2-5 3 8 1.5-3H17',
+  },
+  {
+    id: 'feedback', hint: '新增或管理反馈 Worker，编辑 PID 参数与输出目标',
+    icon: 'M20 12a8 8 0 1 1-8-8M16 12a4 4 0 1 1-4-4M12 12l9-9m-4 0v4h4',
+  },
+  {
+    id: 'config', hint: '保存或重读配置文件，恢复测量和反馈任务',
+    icon: 'M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7Zm0 3h18',
+  },
+];
 
 const device = computed(() => scope.state?.device ?? null);
 const measurement = computed(() => scope.state?.measurement ?? null);
@@ -23,165 +38,77 @@ const devInfo = computed(() =>
 const mode = computed(() => modeInfo(scope.state?.mock ?? null));
 const conn = computed(() => connectionInfo.value);
 
-const instanceFull = computed(() => {
-  if (!scope.bootDone) return '读取中…';
-  return scope.state?.instance_id || '未知';
-});
-
-const serviceState = computed<{ text: string; tone: Tone }>(() => {
-  if (!scope.bootDone) return { text: '读取服务状态中…', tone: 'info' };
-  if (!scope.state) return { text: '服务状态未知', tone: 'unknown' };
-  if (scope.state.running === true) return { text: '服务运行中', tone: 'ok' };
-  if (scope.state.running === false) return { text: '服务已停止', tone: 'danger' };
-  return { text: '运行状态未知', tone: 'unknown' };
-});
-
 const modeRaw = computed(() => {
   if (scope.state?.mock === true) return 'mock';
   if (scope.state?.mock === false) return 'real';
   return 'unknown';
 });
 
-const feedbackText = computed(() => {
-  const fb = scope.state?.feedback;
-  if (!fb || fb.known !== true) return '反馈状态未知（第一阶段未启用）';
-  return `反馈任务 ${fb.running_count ?? 0}/${fb.total_count ?? 0} 运行（只读，未启用操作）`;
-});
-
-const latestFrameText = computed(() => {
-  const fitted = scope.state?.latest_fitted;
-  if (!fitted) return '尚无匹配当前代次/revision 的读数';
-  return `#${fitted.sequence_num} · 帧龄 ${formatAgeSeconds(fitted.age_s)}${fitted.source ? ` · ${sourceLabel(fitted.source)}` : ''}`;
-});
-
-const deviceMeta = computed(() => {
-  if (!device.value) return [] as string[];
-  const d = device.value;
-  const parts: string[] = [];
-  if (d.known) {
-    parts.push(`代次 ${d.generation}`);
-    parts.push(`来源 ${d.source ? sourceLabel(d.source) : '未知'}`);
-    parts.push(`配置版本 v${d.config_revision}`);
-  }
-  return parts;
-});
+// 设备说明单独显示。停止态有服务端说明时避免重复显示“等待启动”。
+const deviceLabel = computed(() =>
+  devInfo.value.raw === 'stopped' && device.value?.message && device.value.known ? '已停止' : devInfo.value.label,
+);
 
 const wsTitle = computed(() => conn.value.detail);
 </script>
 
 <template>
-  <header class="statusbar" data-testid="statusbar">
-    <div class="statusbar-top">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 40 28" width="34" height="24" role="presentation" focusable="false">
-            <path
-              d="M2 15 H8 L11 7 L15 22 L19 4 L23 18 L26 12 L29 15 H38"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.4"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </span>
-        <div class="brand-text">
-          <h1 class="brand-title">
-            ART 数字示波器 <span class="brand-tag">第一阶段控制台</span>
-          </h1>
-          <div class="brand-sub">设备显式应用 · 模拟/替身采集 · Mean 测量 · 配置草稿 · 无真实输出</div>
-        </div>
+  <header class="desk-header" data-testid="statusbar">
+    <div class="workbar grain">
+      <h1 class="desk-logo">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 14h5V6h6v12h5v-6h4"/></svg>
+        ART Scope
+      </h1>
+      <nav class="segments" aria-label="监控与诊断">
+        <button type="button" data-testid="tab-watch" :aria-pressed="!desk.tool && desk.page === 'watch'"
+          title="查看反馈任务的运行状态、目标偏离和长期趋势" @click="showPage('watch')">{{ pageTitles.watch }}</button>
+        <button type="button" data-testid="tab-scope" :aria-pressed="!desk.tool && desk.page === 'scope'"
+          title="在示波器上查询电压、查看测量窗口和订阅任务" @click="showPage('scope')">{{ pageTitles.scope }}</button>
+      </nav>
+      <nav class="setting-keys" aria-label="设置与管理">
+        <button v-for="tool in headerTools" :key="tool.id" type="button" class="tool-link" :title="tool.hint"
+          :aria-pressed="desk.tool === tool.id" :data-testid="'open-' + tool.id" @click="openTool(tool.id)">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="tool.icon" /></svg>
+          {{ toolTitles[tool.id] }}
+        </button>
+      </nav>
+      <div v-if="issueGroups.length" class="issue-list" role="group" aria-label="反馈状态，点击逐项定位">
+        <button v-for="group in issueGroups" :key="group.key" type="button" :class="['issue-key', group.key]"
+          :data-testid="'issue-' + group.key" :title="'点击定位 ' + group.nextId + (group.count > 1 ? '，再次点击查看下一项' : '')"
+          @click="goToWorker(group.nextId)">
+          <svg v-if="group.key === 'biased'" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17h4l5-6 4 2 5-9m-6 1 6-1 1 6"/></svg>
+          <svg v-else-if="group.key === 'noisy'" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h3l3-7 4 15 4-16 3 8h3"/></svg>
+          <svg v-else-if="group.key === 'paused'" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14m8-14v14" stroke-width="3"/></svg>
+          <b class="mono">{{ group.count }}</b> 项{{ group.label }}
+        </button>
       </div>
-
-      <div class="status-chips" aria-label="服务与连接概览">
-        <span class="chip chip-mono" data-testid="service-instance" :title="`服务实例 id：${instanceFull}`">
-          <span class="chip-key">实例</span>
-          <span class="chip-val instance-id">{{ instanceFull }}</span>
-        </span>
-        <span class="chip" data-testid="service-mode" :data-mode="modeRaw" :title="`模式：${mode.code} · ${mode.label}`">
-          <span class="dot" :class="`tone-bg-${mode.tone}`" aria-hidden="true"></span>
-          {{ mode.code }} · {{ mode.label }}
-        </span>
-        <span class="chip" data-testid="service-running" :title="serviceState.text">
-          <span class="dot" :class="`tone-bg-${serviceState.tone}`" aria-hidden="true"></span>
-          {{ serviceState.text }}
-        </span>
-        <span
-          class="chip"
-          data-testid="connection-status"
-          :data-connection="scope.wsStatus"
-          :title="wsTitle"
-          role="status"
-          aria-live="polite"
-        >
-          <span class="dot" :class="`tone-bg-${conn.tone}`" :data-live="scope.wsStatus === 'open' ? 'true' : 'false'" aria-hidden="true"></span>
-          波形流 {{ conn.label }}
-        </span>
-      </div>
+      <span class="grow"></span>
+      <button class="key theme-key" data-testid="theme-switch" :aria-label="desk.dark ? '切换到陶白色' : '切换到石墨色'" @click="desk.dark = !desk.dark">
+        <svg v-if="desk.dark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg>
+        <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M20.7 14.2A9 9 0 0 1 9.8 3.3a9 9 0 1 0 10.9 10.9Z"/></svg>
+      </button>
     </div>
-
-    <div
-      class="status-strip"
-      data-testid="device-status"
-      role="status"
-      aria-live="polite"
-      :data-device-known="device?.known ? 'true' : 'false'"
-    >
-      <div class="status-primary">
-        <span class="status-caption">设备</span>
-        <span
-          class="state-badge"
-          :class="`tone-${devInfo.tone}`"
-          data-testid="device-state"
-          :data-state="devInfo.raw"
-          :data-known="device?.known ? 'true' : 'false'"
-          :title="device?.known ? `原始状态：${devInfo.raw || '（空）'}` : '未获服务端确认'"
-        >
-          <span class="state-code">{{ devInfo.code }}</span>
-          <span class="state-label">{{ devInfo.label }}</span>
+    <div class="service-line" data-testid="device-status" :data-device-known="!!device?.known">
+      <span data-testid="service-mode" :data-mode="modeRaw" :class="['mode-label', modeRaw]">{{ mode.label }}</span>
+      <span data-testid="connection-status" :data-connection="scope.wsStatus" :title="wsTitle" role="status" class="stream-badge">
+        <i :class="['dot','tone-bg-' + conn.tone]" aria-hidden="true"></i>{{ conn.label }}
+      </span>
+      <button v-if="scope.wsStatus === 'closed'" class="inline-key" data-testid="reconnect-display" @click="reconnectStream">重新连接</button>
+      <span class="divider"></span>
+      <span v-if="scope.wsStatus !== 'open' && device?.known" class="warning">上次状态</span>
+      <span class="device-line" data-testid="device-state" :data-state="devInfo.raw" :data-known="!!device?.known">
+        <strong :class="'state-' + devInfo.tone">{{ devInfo.code }} · {{ deviceLabel }}</strong>
+        <span data-testid="device-message" class="current-message" :title="device?.message">
+          {{ device?.message || (device?.known ? '无状态说明' : '等待确认设备状态') }}
         </span>
-        <span class="status-message" data-testid="device-message">
-          {{ device?.message || (device?.known ? '（无状态说明）' : '尚未从服务端确认设备状态') }}
-        </span>
-        <span v-if="device?.requires_attention" class="badge badge-danger" data-testid="device-attention">需人工关注</span>
-        <span v-if="device?.recovery_attempt" class="badge badge-warn">恢复尝试 {{ device.recovery_attempt }}</span>
-      </div>
-
-      <dl class="status-facts">
-        <div class="fact">
-          <dt>设备代次</dt>
-          <dd data-testid="device-generation">{{ device?.known ? device.generation : '—' }}</dd>
-        </div>
-        <div class="fact">
-          <dt>来源</dt>
-          <dd data-testid="device-source">{{ device?.known && device.source ? sourceLabel(device.source) : '未知' }}</dd>
-        </div>
-        <div class="fact">
-          <dt>配置版本</dt>
-          <dd data-testid="config-revision">{{ device?.known ? `v${device.config_revision}` : '—' }}</dd>
-        </div>
-        <div class="fact">
-          <dt>测量版本</dt>
-          <dd data-testid="measurement-revision">
-            {{ measurement?.known ? `v${measurement.revision}` : '未知' }}
-          </dd>
-        </div>
-        <div class="fact fact-wide">
-          <dt>最新读数</dt>
-          <dd data-testid="latest-frame-summary">{{ latestFrameText }}</dd>
-        </div>
-        <div class="fact fact-wide">
-          <dt>反馈</dt>
-          <dd data-testid="feedback-summary">{{ feedbackText }}</dd>
-        </div>
-      </dl>
-
-      <div v-if="device?.known" class="status-foot">
-        <span v-if="deviceMeta.length">{{ deviceMeta.join(' · ') }}</span>
-        <span v-if="device.incident_id">故障事件 {{ device.incident_id }}</span>
-        <span v-if="scope.wsLastMessageAt">WS 最近消息 {{ formatClock(scope.wsLastMessageAt) }}</span>
-        <span v-if="scope.stateLoadedAt">状态读取于 {{ formatClock(scope.stateLoadedAt) }}</span>
-      </div>
+      </span>
+      <strong v-if="device?.requires_attention" class="biased" data-testid="device-attention">需人工关注</strong>
+      <span v-if="device?.recovery_attempt" class="warning">恢复尝试 {{ device.recovery_attempt }}</span>
+      <span class="grow"></span>
+      <span v-if="scope.state?.restore.known && scope.state.restore.phase === 'applied'" class="restore-mini">恢复完成</span>
+      <span>代次 <b class="mono" data-testid="device-generation">{{ device?.known ? device.generation : '—' }}</b></span>
+      <span>测量 <b class="mono" data-testid="measurement-revision">{{ measurement?.known ? 'v' + measurement.revision : '未知' }}</b></span>
+      <button class="inline-key" data-testid="open-status" :aria-pressed="desk.tool === 'status'" @click="openTool('status')">运行详情</button>
     </div>
   </header>
 </template>

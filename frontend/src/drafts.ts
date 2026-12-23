@@ -28,6 +28,12 @@ export const DEFAULT_VERTICAL_RANGE = 5.0;
 export const DEFAULT_CHANNEL_MIN = -10.0;
 export const DEFAULT_CHANNEL_MAX = 10.0;
 
+/** 第二阶段支持的全部测量特征（写入 MeasurementSpec.feature）。 */
+export const MEASUREMENT_FEATURES = ['Mean', 'Vpp', 'Vmax', 'Vmin', 'Ratio'] as const;
+export type MeasurementFeature = (typeof MEASUREMENT_FEATURES)[number];
+/** 标量特征（单通道时间窗），Ratio 之外的四种。 */
+export const SCALAR_FEATURES = ['Mean', 'Vpp', 'Vmax', 'Vmin'] as const;
+
 /* ── 草稿类型 ─────────────────────────────────────────── */
 
 export interface ArtParamsDraft {
@@ -67,7 +73,7 @@ export interface MeasurementDraftRow {
   name: string;
   /** 已加载行中不属于 MeasurementSpec / name / channel_name 的未知字段，写回时原样保留。 */
   extra: JsonObject;
-  /** 非 Mean 行第一阶段只读展示并原样保留，不提供虚假的编辑/提交语义。 */
+  /** 历史兼容字段：第二阶段全部特征均可编辑，恒为 false。 */
   locked: boolean;
 }
 
@@ -469,6 +475,31 @@ export function isMeanFeature(feature: string): boolean {
   return feature.trim().toLowerCase() === 'mean';
 }
 
+export function isRatioFeature(feature: string): boolean {
+  return feature.trim().toLowerCase() === 'ratio';
+}
+
+export function isScalarFeature(feature: string): boolean {
+  const key = feature.trim().toLowerCase();
+  return key === 'mean' || key === 'vpp' || key === 'vmax' || key === 'vmin';
+}
+
+export function isKnownFeature(feature: string): boolean {
+  return isScalarFeature(feature) || isRatioFeature(feature);
+}
+
+/**
+ * 规范化 Ratio 中“不使用”的字段：channel=0、start_ms=0、end_ms=0。
+ * 核心的 Ratio 规格忽略这些字段；统一为 0 使草稿回读、运行时提交与版本比较一致。
+ */
+export function canonicalSpec(spec: Partial<MeasurementSpecDto> | null | undefined): MeasurementSpecDto {
+  const normalized = normalizeSpec(spec);
+  if (isRatioFeature(normalized.feature)) {
+    return { ...normalized, channel: 0, start_ms: 0, end_ms: 0 };
+  }
+  return normalized;
+}
+
 export function createMeasurementSpec(partial: Partial<MeasurementSpecDto> = {}): MeasurementSpecDto {
   return {
     tag: partial.tag ?? '',
@@ -505,7 +536,7 @@ export function normalizeSpec(spec: Partial<MeasurementSpecDto> | null | undefin
 
 /** 草稿行 → 运行时 MeasurementSpec（只含 11 个字段）。 */
 export function rowToSpec(row: MeasurementDraftRow): MeasurementSpecDto {
-  return normalizeSpec(row.spec);
+  return canonicalSpec(row.spec);
 }
 
 export function rowsToSpecs(rows: MeasurementDraftRow[]): MeasurementSpecDto[] {
@@ -558,26 +589,49 @@ export function measurementDraftFromConfig(config: JsonObject | null): Measureme
       spec,
       name: typeof raw.name === 'string' ? raw.name : '',
       extra,
-      locked: !isMeanFeature(spec.feature),
+      locked: false,
     });
   }
   return rows;
 }
 
-/** 生成一个新的 Mean 草稿行：唯一稳定 tag、默认整帧窗口（end_ms=0 表示帧尾）。 */
+const FEATURE_TAG_PREFIX: Record<string, string> = {
+  mean: 'mean',
+  vpp: 'vpp',
+  vmax: 'vmax',
+  vmin: 'vmin',
+  ratio: 'ratio',
+};
+
+/**
+ * 生成一个新的测量草稿行：唯一稳定 tag、默认整帧窗口（end_ms=0 表示帧尾）。
+ * feature 默认 Mean（保持第一阶段“新增 Mean”语义）；Ratio 不使用 channel/时间窗。
+ */
 export function createMeasurementRow(
   existing: MeasurementDraftRow[],
   preferredChannel = 0,
+  feature: MeasurementFeature = 'Mean',
 ): MeasurementDraftRow {
   const tags = new Set(existing.map((row) => row.spec.tag.trim()));
+  const prefix = FEATURE_TAG_PREFIX[feature.trim().toLowerCase()] ?? 'mean';
   let n = 1;
-  while (tags.has(`mean${n}`)) n += 1;
-  const channel = Number.isInteger(preferredChannel) && preferredChannel >= 0 && preferredChannel < CHANNEL_LIMIT
-    ? preferredChannel
-    : 0;
+  while (tags.has(`${prefix}${n}`)) n += 1;
+  const ratio = isRatioFeature(feature);
+  const channel =
+    !ratio && Number.isInteger(preferredChannel) && preferredChannel >= 0 && preferredChannel < CHANNEL_LIMIT
+      ? preferredChannel
+      : 0;
   return {
     key: nextRowKey(),
-    spec: createMeasurementSpec({ tag: `mean${n}`, channel, start_ms: 0, end_ms: 0, feature: 'Mean' }),
+    spec: createMeasurementSpec({
+      tag: `${prefix}${n}`,
+      channel: ratio ? 0 : channel,
+      start_ms: 0,
+      end_ms: 0,
+      feature,
+      numerator_tag: '',
+      denominator_tag: '',
+    }),
     name: '',
     extra: {},
     locked: false,
@@ -607,7 +661,7 @@ export function rowToConfigRow(row: MeasurementDraftRow): JsonObject {
 
 /** 草稿规格快照的规范化字符串，用于与 state.measurement.specs 比较。 */
 export function specsSignature(specs: MeasurementSpecDto[]): string {
-  return JSON.stringify(specs.map((spec) => normalizeSpec(spec)));
+  return JSON.stringify(specs.map((spec) => canonicalSpec(spec)));
 }
 
 /**
@@ -648,40 +702,59 @@ export function validateMeasurementDraft(
     }
   }
 
+  // Ratio 的分子/分母只能引用本快照内可用的标量测量 tag（排除 Ratio 自身与其他 Ratio）。
+  const scalarTagCounts = new Map<string, number>();
+  for (const row of rows) {
+    if (isRatioFeature(row.spec.feature)) continue;
+    const t = row.spec.tag.trim();
+    if (t) scalarTagCounts.set(t, (scalarTagCounts.get(t) ?? 0) + 1);
+  }
+
   rows.forEach((row, index) => {
     const spec = row.spec;
     const tag = spec.tag.trim();
+    const ratio = isRatioFeature(spec.feature);
     if (!tag) {
       addRowError(row, index, 'tag 不能为空（稳定 tag 用于标识与反馈订阅）。');
     } else if ((tagCounts.get(tag) ?? 0) > 1) {
       addRowError(row, index, `tag 重复：“${tag}” 必须唯一。`);
     }
 
-    if (typeof spec.channel !== 'number' || !Number.isInteger(spec.channel) || spec.channel < 0 || spec.channel >= CHANNEL_LIMIT) {
-      addRowError(row, index, '通道须为 0–15 的整数。');
-    }
-    if (typeof spec.start_ms !== 'number' || !Number.isFinite(spec.start_ms) || spec.start_ms < 0) {
-      addRowError(row, index, '起始时间（start_ms）须为非负有限数。');
-    }
-    if (typeof spec.end_ms !== 'number' || !Number.isFinite(spec.end_ms) || spec.end_ms < 0) {
-      addRowError(row, index, '结束时间（end_ms）须为非负有限数（0 表示帧尾）。');
-    } else if (spec.end_ms > 0 && Number.isFinite(spec.start_ms) && spec.end_ms <= spec.start_ms) {
-      addRowError(row, index, '结束时间（end_ms）必须大于起始时间（start_ms）；0 表示到帧尾。');
-    }
     if (typeof spec.feature !== 'string' || !spec.feature.trim()) {
       addRowError(row, index, 'feature 不能为空。');
-    } else if (!isMeanFeature(spec.feature)) {
-      // 非 Mean（Ratio / Vpp / Vmax / Vmin 等）第一阶段不可编辑，仅原样保留；
-      // 对 Ratio 做最小完整性检查，避免把核心必然拒绝的快照送出去。
-      if (spec.feature.trim().toLowerCase() === 'ratio') {
-        if (!spec.numerator_tag.trim()) addRowError(row, index, 'Ratio 行缺少 numerator_tag（第一阶段只读保留，请重新读取配置）。');
-        if (!spec.denominator_tag.trim()) addRowError(row, index, 'Ratio 行缺少 denominator_tag（第一阶段只读保留，请重新读取配置）。');
-        if (spec.numerator_tag.trim() && spec.numerator_tag.trim() === spec.denominator_tag.trim()) {
-          addRowError(row, index, 'Ratio 行的分子与分母不能相同。');
-        }
-        if (tag && (spec.numerator_tag.trim() === tag || spec.denominator_tag.trim() === tag)) {
-          addRowError(row, index, 'Ratio 行不能引用自身 tag。');
-        }
+    } else if (!isKnownFeature(spec.feature)) {
+      addRowError(row, index, `feature “${spec.feature}” 未识别；须为 Vpp / Vmax / Vmin / Mean / Ratio。`);
+    }
+
+    if (ratio) {
+      // Ratio 不使用通道/时间窗；只校验分子/分母引用。
+      const num = spec.numerator_tag.trim();
+      const den = spec.denominator_tag.trim();
+      if (!num) addRowError(row, index, 'Ratio 行缺少分子 numerator_tag。');
+      if (!den) addRowError(row, index, 'Ratio 行缺少分母 denominator_tag。');
+      if (num && den && num === den) {
+        addRowError(row, index, 'Ratio 行的分子与分母不能相同。');
+      }
+      if (tag && (num === tag || den === tag)) {
+        addRowError(row, index, 'Ratio 行不能引用自身 tag。');
+      }
+      if (num && num !== tag && !scalarTagCounts.has(num)) {
+        addRowError(row, index, `分子 numerator_tag “${num}” 必须是本快照内可用的标量测量 tag（Vpp/Vmax/Vmin/Mean）。`);
+      }
+      if (den && den !== tag && !scalarTagCounts.has(den)) {
+        addRowError(row, index, `分母 denominator_tag “${den}” 必须是本快照内可用的标量测量 tag（Vpp/Vmax/Vmin/Mean）。`);
+      }
+    } else {
+      if (typeof spec.channel !== 'number' || !Number.isInteger(spec.channel) || spec.channel < 0 || spec.channel >= CHANNEL_LIMIT) {
+        addRowError(row, index, '通道须为 0–15 的整数。');
+      }
+      if (typeof spec.start_ms !== 'number' || !Number.isFinite(spec.start_ms) || spec.start_ms < 0) {
+        addRowError(row, index, '起始时间（start_ms）须为非负有限数。');
+      }
+      if (typeof spec.end_ms !== 'number' || !Number.isFinite(spec.end_ms) || spec.end_ms < 0) {
+        addRowError(row, index, '结束时间（end_ms）须为非负有限数（0 表示帧尾）。');
+      } else if (spec.end_ms > 0 && Number.isFinite(spec.start_ms) && spec.end_ms <= spec.start_ms) {
+        addRowError(row, index, '结束时间（end_ms）必须大于起始时间（start_ms）；0 表示到帧尾。');
       }
     }
 
@@ -698,12 +771,12 @@ export function validateMeasurementDraft(
     }
 
     // 软提示：不会阻止提交，由核心按实际设备/测量状态给出无效原因。
-    if (deviceDraft && Number.isInteger(spec.channel) && deviceChannels.length > 0 && !deviceChannels.includes(spec.channel)) {
+    if (!ratio && deviceDraft && Number.isInteger(spec.channel) && deviceChannels.length > 0 && !deviceChannels.includes(spec.channel)) {
       warnings.push(
         `第 ${index + 1} 行（${tag || '未命名'}）使用 ${channelLabel(spec.channel)}，不在当前设备草稿启用通道内；提交后可能无有效读数。`,
       );
     }
-    if (frameDurationMs !== null) {
+    if (!ratio && frameDurationMs !== null) {
       const start = spec.start_ms;
       const end = spec.end_ms === 0 ? frameDurationMs : spec.end_ms;
       if (Number.isFinite(start) && Number.isFinite(end) && (start >= frameDurationMs || end > frameDurationMs + 1e-9)) {
@@ -713,7 +786,6 @@ export function validateMeasurementDraft(
       }
     }
 
-    if (row.locked && isMeanFeature(spec.feature)) row.locked = false;
     specs.push(rowToSpec(row));
   });
 

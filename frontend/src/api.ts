@@ -8,15 +8,20 @@
 
 import type {
   ApplyDevicePayload,
+  FeedbackCommandResponse,
+  FeedbackListDto,
   HttpResult,
+  PidConfigDto,
   PutConfigPayload,
   SubmitMeasurementsPayload,
+  TargetDto,
 } from './types';
 import { errorMessage } from './format';
 
 export const SESSION_COOKIE = 'scope_session';
 const WRITE_TIMEOUT_MS = 20000;
 const READ_TIMEOUT_MS = 10000;
+const RESTORE_TIMEOUT_MS = 60000;
 
 export function readCookie(name: string): string | null {
   if (typeof document === 'undefined' || !document.cookie) return null;
@@ -61,7 +66,7 @@ interface RequestOptions {
 }
 
 async function requestJson(
-  method: 'GET' | 'POST' | 'PUT',
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   path: string,
   body?: unknown,
   options: RequestOptions = {},
@@ -162,6 +167,8 @@ async function requestJson(
   }
 }
 
+/* ── 第一阶段已有路由 ─────────────────────────────────── */
+
 export function getState(): Promise<HttpResult> {
   return requestJson('GET', '/api/state');
 }
@@ -182,6 +189,81 @@ export function putConfig(payload: PutConfigPayload): Promise<HttpResult> {
   return requestJson('PUT', '/api/config', payload, { write: true });
 }
 
+/* ── 第二阶段：设备 test / retry ───────────────────────── */
+
+/** 测试硬件通讯：body 与 apply 相同（当前草稿）；不改变设备代次。 */
+export function postDeviceTest(payload: ApplyDevicePayload): Promise<HttpResult> {
+  return requestJson('POST', '/api/device/test', payload, { write: true, timeoutMs: 30000 });
+}
+
+/** 人工重试连接：使用最近生效配置；空对象 body；不读取页面草稿。 */
+export function postDeviceRetry(): Promise<HttpResult> {
+  return requestJson('POST', '/api/device/retry', {}, { write: true, timeoutMs: 30000 });
+}
+
+/* ── 第二阶段：反馈完整接口 ───────────────────────────── */
+
+export function getFeedback(): Promise<HttpResult> {
+  return requestJson('GET', '/api/feedback');
+}
+
+export function postFeedbackWorker(payload: {
+  worker_id: string;
+  measurement_key: string;
+  pid_config: PidConfigDto;
+  target: TargetDto | null;
+}): Promise<HttpResult> {
+  return requestJson('POST', '/api/feedback/workers', payload, { write: true });
+}
+
+export function putFeedbackPid(
+  workerId: string,
+  payload: { pid_config: PidConfigDto; expected_pid_revision: number },
+): Promise<HttpResult> {
+  return requestJson('PUT', `/api/feedback/workers/${encodeURIComponent(workerId)}/pid`, payload, {
+    write: true,
+  });
+}
+
+export function putFeedbackTarget(
+  workerId: string,
+  payload: { target: TargetDto | null; expected_pid_revision: number },
+): Promise<HttpResult> {
+  return requestJson('PUT', `/api/feedback/workers/${encodeURIComponent(workerId)}/target`, payload, {
+    write: true,
+  });
+}
+
+export function postFeedbackPause(workerId: string): Promise<HttpResult> {
+  return requestJson('POST', `/api/feedback/workers/${encodeURIComponent(workerId)}/pause`, {}, {
+    write: true,
+  });
+}
+
+export function postFeedbackResume(workerId: string): Promise<HttpResult> {
+  return requestJson('POST', `/api/feedback/workers/${encodeURIComponent(workerId)}/resume`, {}, {
+    write: true,
+  });
+}
+
+export function deleteFeedbackWorker(workerId: string): Promise<HttpResult> {
+  return requestJson('DELETE', `/api/feedback/workers/${encodeURIComponent(workerId)}`, undefined, {
+    write: true,
+  });
+}
+
+/* ── 第二阶段：显式恢复草稿的测量与反馈 ────────────────── */
+
+export function postConfigRestore(payload: {
+  config: Record<string, unknown>;
+  restore_feedback: boolean;
+}): Promise<HttpResult> {
+  return requestJson('POST', '/api/config/restore', payload, {
+    write: true,
+    timeoutMs: RESTORE_TIMEOUT_MS,
+  });
+}
+
 /** 从响应对象中取出字段（供 store 的 DTO 解释使用）。 */
 export function strField(data: Record<string, unknown> | null, key: string): string | null {
   const value = data?.[key];
@@ -192,3 +274,5 @@ export function numField(data: Record<string, unknown> | null, key: string): num
   const value = data?.[key];
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
+
+export type { FeedbackCommandResponse, FeedbackListDto };
