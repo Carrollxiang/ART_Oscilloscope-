@@ -43,6 +43,9 @@ def test_groups_reflect_qt_removal_and_migrated_boundaries():
     assert "ui" not in TEST_GROUPS and "e2e-ui" not in TEST_GROUPS
     assert TEST_GROUPS["application"] == ("test_application.py",)
     assert TEST_GROUPS["web"] == ("test_web.py", "test_display_decimation.py")
+    assert TEST_GROUPS["phase2"] == (
+        "test_phase2_web.py", "test_phase2_restore.py",
+    )
     assert TEST_GROUPS["config"] == ("test_config_manager.py",)
     assert TEST_GROUPS["e2e-web"] == ("e2e/test_web_flow.py",)
     for stale in ("test_channel_panel.py", "test_measurement_panel.py",
@@ -78,6 +81,9 @@ def test_runner_selects_groups_and_nodes_without_duplicate_execution():
     assert select_targets(["--group", "application"]) == ["tests/test_application.py"]
     assert select_targets(["--group", "web"]) == [
         "tests/test_web.py", "tests/test_display_decimation.py",
+    ]
+    assert select_targets(["--group", "phase2"]) == [
+        "tests/test_phase2_web.py", "tests/test_phase2_restore.py",
     ]
     assert select_targets(["--group", "e2e-web"]) == ["tests/e2e/test_web_flow.py"]
     node = "tests/test_offline_tests.py::test_driver_and_remote_name_resolution_are_blocked"

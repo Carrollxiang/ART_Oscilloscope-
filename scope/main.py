@@ -16,6 +16,7 @@ import ipaddress
 import logging
 
 from scope.application import ScopeApplication
+from scope.config.settings import SettingsStore
 from scope.io.feedback_rpyc_server import DEFAULT_RPYC_HOST, DEFAULT_RPYC_PORT
 
 logger = logging.getLogger("scope")
@@ -119,14 +120,19 @@ def main(argv: list[str] | None = None) -> int:
         logger.error("Web 服务依赖不可用，未启动服务: %s", exc)
         return 1
 
+    # 产品默认开启启动恢复：只恢复配置中的 measurements + feedback_workers，
+    # 不应用 device 配置、不打开设备、绝不放行真实输出。Web 共用同一 store。
+    settings = SettingsStore()
     application = ScopeApplication(
         mock=args.mock,
         rpyc_enabled=not args.no_rpyc,
         rpyc_host=args.rpyc_host,
         rpyc_port=args.rpyc_port,
+        settings=settings,
+        restore_config_on_start=True,
     )
     try:
-        web_app = create_web_app(application)
+        web_app = create_web_app(application, settings=settings)
     except Exception as exc:
         # 缺前端构建资源（index.html）、静态目录不可用等必须在 start() 之前明确失败。
         logger.error("Web 服务初始化失败，未启动服务/采集: %s", exc)
@@ -137,7 +143,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         application.start()
         logger.info(
-            "数字示波器服务已启动: http://%s:%s/ (instance=%s, RPyC=%s, 初始不自动应用配置或采集)",
+            "数字示波器服务已启动: http://%s:%s/ (instance=%s, RPyC=%s, "
+            "启动恢复仅恢复测量/反馈，不自动应用设备或采集)",
             display_host, args.port, application.instance_id,
             "开启" if not args.no_rpyc else "关闭",
         )

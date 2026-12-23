@@ -80,6 +80,9 @@ class FeedbackManager:
     def __init__(self, event_bus: Optional[EventBus] = None):
         self._event_bus = event_bus
         self._workers: dict[str, FeedbackWorker] = {}
+        # 仅保留已移除任务的最后 pid_revision，供同一 Manager 生命周期内
+        # 同名重建继续推进版本；在位任务以自身版本为权威。仅内存态，不跨重启。
+        self._removed_pid_revisions: dict[str, int] = {}
         self._queue = None
         self._invalid = _InvalidInputs()
         self._send_locks = weakref.WeakValueDictionary()
@@ -211,10 +214,16 @@ class FeedbackManager:
         """添加反馈 worker"""
         if config.worker_id in self._workers:
             raise KeyError(f'worker_id "{config.worker_id}" already exists')
-
-        worker = self._new_worker(config)
+        # 直接调用方（非 Web/配置路径）也使用同一套有限数/窗口/目标校验。
+        _validated_pid(config.pid_config)
+        _validated_target(config.target)
 
         async with self._lock:
+            if config.worker_id in self._workers:
+                raise KeyError(f'worker_id "{config.worker_id}" already exists')
+            last = self._removed_pid_revisions.get(config.worker_id)
+            worker = self._new_worker(config, 0 if last is None else last + 1)
+            self._removed_pid_revisions.pop(config.worker_id, None)
             self._workers[config.worker_id] = worker
             self._track_inputs()
 
@@ -228,6 +237,8 @@ class FeedbackManager:
         """移除反馈 worker"""
         async with self._lock:
             worker = self._workers.pop(worker_id, None)
+            if worker is not None:
+                self._removed_pid_revisions[worker_id] = worker.pid_revision
             self._track_inputs()
 
         if worker:
@@ -269,16 +280,16 @@ class FeedbackManager:
     async def update_worker_pid(
         self, worker_id: str, pid_config: PidConfig, expected_pid_revision=None,
     ):
-        """更新指定 worker 的 PID 参数"""
+        """更新指定 worker 的 PID 参数；旧版本或非法值不修改 worker。"""
+        pid_config = _validated_pid(pid_config)
         async with self._lock:
             worker = self._workers.get(worker_id)
-        if worker:
+            if worker is None:
+                raise KeyError(f'worker_id "{worker_id}" not found')
             if expected_pid_revision is not None and expected_pid_revision != worker.pid_revision:
                 raise ValueError("PID configuration changed; reopen the editor")
             worker.update_pid_config(pid_config)
             self._publish_status()
-        else:
-            raise KeyError(f'worker_id "{worker_id}" not found')
 
     async def set_worker_setpoint(self, worker_id: str, value: float) -> dict:
         async with self._lock:
@@ -299,17 +310,28 @@ class FeedbackManager:
                 return worker
         raise KeyError(f'worker_id "{worker_id}" not found')
 
-    async def update_worker_target(self, worker_id: str, target):
-        """新目标需重新确认，旧目标的在途发送和连接由原 worker 收尾。"""
+    async def update_worker_target(self, worker_id: str, target, expected_pid_revision=None):
+        """新目标需重新确认，旧目标的在途发送和连接由原 worker 收尾。
+
+        ``target=None`` 表示显式移除目标；旧版本或非法目标在替换前拒绝，
+        不触碰原 worker。目标更新后（含移除目标）worker 保持暂停，等待人工恢复。
+        """
+        target = _validated_target(target)
         async with self._lock:
             worker = self._workers.get(worker_id)
             if not worker:
                 raise KeyError(f'worker_id "{worker_id}" not found')
+            if expected_pid_revision is not None and expected_pid_revision != worker.pid_revision:
+                raise ValueError("PID configuration changed; reopen the editor")
             config = FeedbackConfig(worker_id, worker.measurement_key, worker.pid_config, target)
             replacement = self._new_worker(config, worker.pid_revision + 1)
             self._retire(worker)
             self._workers[worker_id] = replacement
             await replacement.start(require_resume=True)
+            # 目标更新（包括移除目标）后统一暂停等待人工恢复；无目标时
+            # ``_arm`` 不会因 require_resume 自行暂停，这里显式暂停。
+            if replacement.status == SlotStatus.RUNNING:
+                await replacement.pause()
         self._publish_status()
 
     # ── 配置管理 ───────────────────────────────────────────────
@@ -342,19 +364,28 @@ class FeedbackManager:
                 if config.worker_id in replacements:
                     raise ValueError(f"反馈任务编号重复 {config.worker_id}")
                 old = self._workers.get(config.worker_id)
-                # 同名替换也使旧编辑窗口中的 PID 版本失效。
-                worker = self._new_worker(config, old.pid_revision + 1 if old else 0)
+                if old is not None:
+                    revision = old.pid_revision + 1
+                else:
+                    last = self._removed_pid_revisions.get(config.worker_id)
+                    revision = 0 if last is None else last + 1
+                worker = self._new_worker(config, revision)
                 await worker.start(require_resume=True)
                 replacements[config.worker_id] = worker
 
             previous, self._workers = self._workers, replacements
+            for worker_id in replacements:
+                self._removed_pid_revisions.pop(worker_id, None)
             for worker in previous.values():
+                if worker.worker_id not in replacements:
+                    self._removed_pid_revisions[worker.worker_id] = worker.pid_revision
                 self._retire(worker)
             self._track_inputs()
         self._publish_status()
 
     @staticmethod
-    def _parse_worker_config(item: dict) -> FeedbackConfig:
+    def parse_worker_config(item: dict) -> FeedbackConfig:
+        """权威校验单个反馈任务配置（add 与 load_batch 共用同一套规则）。"""
         if not isinstance(item, dict) or not all(
             isinstance(item.get(key), str) and item[key].strip()
             for key in ("worker_id", "measurement_key")
@@ -362,31 +393,21 @@ class FeedbackManager:
             raise ValueError("反馈任务或测量标识无效")
         if not isinstance(item.get("pid_config"), dict):
             raise ValueError("缺少有效的 PID 配置")
-        pid = PidConfig(**item["pid_config"])
-        if not all(type(v) in (float, int) and math.isfinite(v) for v in vars(pid).values()):
-            raise ValueError("PID 参数必须是有限数")
-        if (type(pid.window_size) is not int or pid.window_size <= 0
-                or type(pid.trend_window) is not int or pid.trend_window < 0):
-            raise ValueError("PID 窗口无效")
+        try:
+            pid = PidConfig(**item["pid_config"])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"PID 配置无效: {exc}") from exc
+        pid = _validated_pid(pid)
         raw = item.get("target")
         if raw is not None and not isinstance(raw, dict):
             raise ValueError("反馈目标应为对象")
-        try:
-            target = target_from_dict(raw)
-        except KeyError as exc:
-            raise ValueError(f"反馈目标缺少字段 {exc}") from exc
-        if raw is not None and target is None:
-            raise ValueError("无法识别反馈目标类型")
-        if target is not None:
-            if (not isinstance(target.ip, str) or not target.ip.strip()
-                    or type(target.port) is not int or not 1 <= target.port <= 65535):
-                raise ValueError("反馈目标地址或端口无效")
-            if isinstance(target, DACTarget):
-                if type(target.scale) not in (int, float) or not math.isfinite(target.scale):
-                    raise ValueError("DAC scale 必须是有限数")
-            elif any(type(v) is not int for k, v in vars(target).items() if k != "ip"):
-                raise ValueError("反馈目标的设备与通道编号必须为整数")
+        target = _validated_target(raw)
         return FeedbackConfig(item["worker_id"], item["measurement_key"], pid, target)
+
+    @staticmethod
+    def _parse_worker_config(item: dict) -> FeedbackConfig:
+        """兼容旧调用名；规则与 :meth:`parse_worker_config` 相同。"""
+        return FeedbackManager.parse_worker_config(item)
 
     # ── 数据分发 ───────────────────────────────────────────────
 
@@ -540,6 +561,30 @@ class FeedbackManager:
             for w in self._workers.values()
         ]
 
+    async def describe_workers(self) -> dict:
+        """在 Manager 运行线程返回完整编辑数据（GET /api/feedback 权威来源）。
+
+        只读取当前 worker 对象；不依赖旧状态快照、新帧或 Web 草稿。
+        """
+        workers: list[dict] = []
+        running_count = 0
+        for worker in self._workers.values():
+            if worker.status == SlotStatus.RUNNING:
+                running_count += 1
+            workers.append({
+                "worker_id": worker.worker_id,
+                "measurement_key": worker.measurement_key,
+                "status": worker.status.value,
+                "pid_revision": worker.pid_revision,
+                "pid_config": dataclasses.asdict(worker.pid_config),
+                "target": target_to_dict(worker.target),
+            })
+        return {
+            "workers": workers,
+            "running_count": running_count,
+            "total_count": len(workers),
+        }
+
     def get_active_count(self) -> tuple[int, int]:
         """返回 (running_count, total_count)"""
         running = sum(
@@ -555,6 +600,50 @@ class FeedbackManager:
 
 
 # ── 辅助函数 ─────────────────────────────────────────────────
+
+def _validated_pid(pid_config) -> PidConfig:
+    """PID 参数的统一权威校验：有限数、整型窗口且窗口为正/非负。"""
+    if isinstance(pid_config, dict):
+        try:
+            pid_config = PidConfig(**pid_config)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"PID 配置无效: {exc}") from exc
+    if not isinstance(pid_config, PidConfig):
+        raise ValueError("缺少有效的 PID 配置")
+    if not all(type(v) in (float, int) and math.isfinite(v)
+               for v in vars(pid_config).values()):
+        raise ValueError("PID 参数必须是有限数")
+    if (type(pid_config.window_size) is not int or pid_config.window_size <= 0
+            or type(pid_config.trend_window) is not int or pid_config.trend_window < 0):
+        raise ValueError("PID 窗口无效")
+    return pid_config
+
+
+def _validated_target(raw):
+    """反馈目标的统一权威校验；接受目标对象、原始 dict 或显式 None。"""
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        try:
+            target = target_from_dict(raw)
+        except KeyError as exc:
+            raise ValueError(f"反馈目标缺少字段 {exc}") from exc
+        if target is None:
+            raise ValueError("无法识别反馈目标类型")
+    elif isinstance(raw, (Ad9910Target, RtmqTarget, DACTarget)):
+        target = raw
+    else:
+        raise ValueError("反馈目标应为对象")
+    if (not isinstance(target.ip, str) or not target.ip.strip()
+            or type(target.port) is not int or not 1 <= target.port <= 65535):
+        raise ValueError("反馈目标地址或端口无效")
+    if isinstance(target, DACTarget):
+        if type(target.scale) not in (int, float) or not math.isfinite(target.scale):
+            raise ValueError("DAC scale 必须是有限数")
+    elif any(type(v) is not int for k, v in vars(target).items() if k != "ip"):
+        raise ValueError("反馈目标的设备与通道编号必须为整数")
+    return target
+
 
 def _extract_target_info(target) -> tuple[str, str]:
     """从 TargetConfig 提取 (chain_type, target_info)"""

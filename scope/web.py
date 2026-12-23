@@ -16,9 +16,20 @@
 
 * ``GET  /api/state``
 * ``POST /api/device/apply``
+* ``POST /api/device/test``
+* ``POST /api/device/retry``
 * ``PUT  /api/measurements``
 * ``GET  /api/config``
 * ``PUT  /api/config``
+* ``POST /api/config/restore``
+* ``GET  /api/feedback``
+* ``POST /api/feedback/workers``
+* ``PUT  /api/feedback/workers/{worker_id}/pid``
+* ``PUT  /api/feedback/workers/{worker_id}/target``
+* ``POST /api/feedback/workers/{worker_id}/pause``
+* ``POST /api/feedback/workers/{worker_id}/resume``
+* ``DELETE /api/feedback/workers/{worker_id}``
+* ``POST /api/feedback/batch``
 * ``WS   /api/stream?channels=0,1&points=1000&hz=10``
 * ``GET  /``（设置本地会话 cookie，并提供同源静态资源）
 
@@ -55,7 +66,11 @@ from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
-from scope.config.settings import ConfigError, ConfigWriteError, SettingsStore
+from scope.application import measurement_result_payload
+from scope.config.settings import (
+    ConfigError, ConfigWriteError, SettingsStore, validate_config_document,
+)
+from scope.io.feedback_command import command_result_dto, command_timeout_dto
 
 logger = logging.getLogger(__name__)
 
@@ -492,6 +507,43 @@ def _feedback_dto(status: Any) -> dict:
     }
 
 
+_RESTORE_SOURCES = ("startup", "web", "none")
+_RESTORE_PHASES = (
+    "idle", "applying_measurements", "applying_feedback",
+    "applied", "failed", "cancelled",
+)
+
+
+def _restore_dto(status: Any) -> dict:
+    """恢复状态只读 DTO；初始/未知时显式 idle + restore_id=0（known 恒为 true）。"""
+    if not isinstance(status, Mapping):
+        return {
+            "known": True, "restore_id": 0, "source": "none", "phase": "idle",
+            "outcome": "", "message": "", "measurement_revision": None,
+        }
+    raw_source = status.get("source")
+    source = raw_source if raw_source in _RESTORE_SOURCES else "none"
+    raw_phase = status.get("phase")
+    phase = raw_phase if raw_phase in _RESTORE_PHASES else "idle"
+    restore_id = _strict_int(status.get("restore_id"))
+    if restore_id is None or restore_id < 0:
+        restore_id = 0
+    raw_outcome = status.get("outcome")
+    outcome = raw_outcome if isinstance(raw_outcome, str) else ""
+    raw_message = status.get("message")
+    message = raw_message if isinstance(raw_message, str) else ""
+    revision = _strict_int(status.get("measurement_revision"))
+    return {
+        "known": True,
+        "restore_id": restore_id,
+        "source": source,
+        "phase": phase,
+        "outcome": outcome,
+        "message": message,
+        "measurement_revision": revision,
+    }
+
+
 def build_state_dto(app: Any) -> dict:
     """从 ``app.authoritative_state()`` 归并只读状态 DTO（GET /api/state 同形）。"""
     raw = app.authoritative_state()
@@ -502,6 +554,7 @@ def build_state_dto(app: Any) -> dict:
     measurement_specs = _get(raw, "measurement_specs", None)
     latest_fitted = _get(raw, "latest_fitted", None)
     feedback_status = _get(raw, "feedback_status", None)
+    restore_status = _get(raw, "restore_status", None)
     now = time.perf_counter()
 
     instance_id = _get(raw, "instance_id", None)
@@ -525,6 +578,7 @@ def build_state_dto(app: Any) -> dict:
             latest_fitted, device_status, measurement_status, now,
         ),
         "feedback": _feedback_dto(feedback_status),
+        "restore": _restore_dto(restore_status),
     }
 
 
@@ -882,6 +936,165 @@ def _parse_measurement_specs(specs_raw: Any) -> list[Any]:
     return specs
 
 
+# ── 反馈请求体解析（结构/类型边界；业务合法性由 FeedbackManager 裁决） ──
+
+PID_CONFIG_FIELDS: tuple[str, ...] = (
+    "preset_value", "kp", "ki", "kd", "i_limit", "output_limit",
+    "window_size", "deadband", "max_error_ratio", "trend_window",
+)
+_PID_NUMBER_FIELDS: tuple[str, ...] = (
+    "preset_value", "kp", "ki", "kd", "i_limit", "output_limit",
+    "deadband", "max_error_ratio",
+)
+_PID_INT_FIELDS: tuple[str, ...] = ("window_size", "trend_window")
+_TARGET_FIELD_KINDS: dict[str, dict[str, str]] = {
+    "Ad9910Target": {
+        "ip": "str", "port": "int", "device_id": "int", "profile": "int",
+    },
+    "RtmqTarget": {
+        "ip": "str", "port": "int", "card_index": "int", "sbg_channel": "int",
+    },
+    "DACTarget": {
+        "ip": "str", "port": "int", "scale": "number",
+    },
+}
+
+
+def _parse_pid_config(raw: Any, path: str) -> Any:
+    """严格校验 PidConfig 的 10 字段结构并构造对象；业务规则由 Manager 复核。"""
+    if not isinstance(raw, dict):
+        raise _RequestError(400, "invalid_request", f"{path} 必须是对象")
+    _require_exact_keys(raw, PID_CONFIG_FIELDS, path)
+    for key in _PID_NUMBER_FIELDS:
+        if not _is_finite_number(raw[key]):
+            raise _RequestError(400, "invalid_request", f"{path}.{key} 必须是有限数")
+    for key in _PID_INT_FIELDS:
+        if type(raw[key]) is not int:
+            raise _RequestError(400, "invalid_request", f"{path}.{key} 必须是整数")
+    from scope.runtime.pid_controller import PidConfig
+
+    try:
+        return PidConfig(**{key: raw[key] for key in PID_CONFIG_FIELDS})
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise _RequestError(400, "invalid_request", f"{path} 无效: {exc}") from None
+
+
+def _validate_target_payload(raw: Any, path: str) -> dict | None:
+    """严格校验 target_to_dict 结构（或显式 null）；IP/端口范围等由 Manager 裁决。"""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise _RequestError(400, "invalid_request", f"{path} 必须是对象或 null")
+    target_type = raw.get("type")
+    if target_type not in _TARGET_FIELD_KINDS:
+        raise _RequestError(
+            400, "invalid_request",
+            f"{path}.type 必须是 Ad9910Target/RtmqTarget/DACTarget 之一",
+        )
+    kinds = _TARGET_FIELD_KINDS[target_type]
+    allowed = {"type", *kinds.keys()}
+    unknown = sorted(set(raw.keys()) - allowed)
+    if unknown:
+        raise _RequestError(
+            400, "invalid_request", f"{path} 含未知字段 " + ", ".join(unknown),
+        )
+    if "ip" not in raw:
+        raise _RequestError(400, "invalid_request", f"{path} 缺少字段 ip")
+    if target_type in ("Ad9910Target", "RtmqTarget") and "port" not in raw:
+        raise _RequestError(400, "invalid_request", f"{path} 缺少字段 port")
+    for key, kind in kinds.items():
+        if key not in raw:
+            continue
+        value = raw[key]
+        if kind == "str" and not isinstance(value, str):
+            raise _RequestError(400, "invalid_request", f"{path}.{key} 必须是字符串")
+        if kind == "int" and type(value) is not int:
+            raise _RequestError(400, "invalid_request", f"{path}.{key} 必须是整数")
+        if kind == "number" and not _is_finite_number(value):
+            raise _RequestError(400, "invalid_request", f"{path}.{key} 必须是有限数")
+    return {key: raw[key] for key in raw}
+
+
+def _parse_feedback_add_body(body: dict) -> tuple[str, dict]:
+    _require_exact_keys(
+        body, ("worker_id", "measurement_key", "pid_config", "target"), "请求体",
+    )
+    for key in ("worker_id", "measurement_key"):
+        if not isinstance(body[key], str):
+            raise _RequestError(400, "invalid_request", f"{key} 必须是字符串")
+    pid_raw = body["pid_config"]
+    _parse_pid_config(pid_raw, "pid_config")  # 结构/类型边界
+    target = _validate_target_payload(body["target"], "target")
+    document = {
+        "worker_id": body["worker_id"],
+        "measurement_key": body["measurement_key"],
+        "pid_config": {key: pid_raw[key] for key in PID_CONFIG_FIELDS},
+        "target": target,
+    }
+    return body["worker_id"], document
+
+
+def _parse_expected_pid_revision(body: dict) -> int:
+    revision = body["expected_pid_revision"]
+    if type(revision) is not int or revision < 0:
+        raise _RequestError(
+            400, "invalid_request", "expected_pid_revision 必须是非负整数",
+        )
+    return revision
+
+
+def _feedback_error_dto(
+    action: str, worker_id: str, error_code: str, message: str,
+) -> dict:
+    return {
+        "ok": False,
+        "action": action,
+        "worker_id": worker_id,
+        "request_id": "",
+        "change_id": 0,
+        "error_code": error_code,
+        "message": message,
+    }
+
+
+async def _wait_feedback_command(context: _WebContext, action: str, worker_id: str, **kwargs: Any) -> JSONResponse:
+    """经共享 FeedbackControl 提交并异步等待原 completion；绝不取消核心 Future。"""
+    app = context.app
+    control = getattr(app, "feedback_control", None)
+    if control is None:
+        return _json_response(
+            _feedback_error_dto(action, worker_id, "unavailable", "反馈控制入口不可用，命令未提交"),
+            503,
+        )
+    submitter = getattr(app, "submit_feedback_command", None)
+    cancel_pending = getattr(app, "cancel_pending_restore", None)
+    try:
+        if callable(submitter):
+            command = submitter(action, worker_id, **kwargs)
+        else:
+            # 仅兼容没有恢复编排的替身 app：先取消未投递恢复，再提交命令。
+            if callable(cancel_pending):
+                cancel_pending("已开始手动反馈操作，未投递的旧恢复已取消。")
+            command = control.submit(action, worker_id, **kwargs)
+    except Exception:
+        logger.exception("提交反馈命令失败 action=%s worker_id=%s", action, worker_id)
+        return _error(500, "internal_error", "提交反馈命令失败")
+
+    try:
+        result = await _await_completion(command.completion, context.action_timeout_s)
+    except asyncio.TimeoutError:
+        return _json_response(command_timeout_dto(command), 504)
+    except Exception:
+        logger.exception(
+            "等待反馈命令 #%s 完成回执异常", _get(command, "change_id", "?"),
+        )
+        return _error(500, "internal_error", "等待反馈命令完成回执时发生异常")
+    dto = command_result_dto(command, result)
+    if not dto["ok"] and dto["error_code"] in ("queue_full", "service_stopping"):
+        return _json_response(dto, 503)
+    return _json_response(dto, 200)
+
+
 # ═════════════════════════════════════════════════════════════════════════
 # 完成回执等待（不取消核心 Future）
 # ═════════════════════════════════════════════════════════════════════════
@@ -917,33 +1130,8 @@ def _device_result_response(result: Any) -> JSONResponse:
 
 
 def _measurement_result_response(result: Any) -> JSONResponse:
-    outcome = _get(result, "outcome", "")
-    status_obj = _get(result, "status", None)
-    status_dto: dict[str, Any] | None = None
-    if status_obj is not None:
-        raw_versions = _get(status_obj, "tag_versions", {}) or {}
-        try:
-            versions = {
-                str(tag): _as_int(version, 0)
-                for tag, version in dict(raw_versions).items()
-            }
-        except (TypeError, ValueError):
-            versions = {}
-        status_dto = {
-            "revision": _as_int(_get(status_obj, "revision", 0), 0),
-            "tag_versions": versions,
-        }
-    payload: dict[str, Any] = {
-        "ok": bool(_get(result, "ok", False)),
-        "request_id": _get(result, "request_id", ""),
-        "change_id": _as_int(_get(result, "change_id", 0), 0),
-        "action": _get(result, "action", ""),
-        "outcome": outcome,
-        "message": _get(result, "message", ""),
-        "status": status_dto,
-    }
-    if outcome in ("shutdown", "unavailable"):
-        payload["error_code"] = outcome
+    payload = measurement_result_payload(result)
+    if payload["outcome"] in ("shutdown", "unavailable"):
         return _json_response(payload, 503)
     return _json_response(payload, 200)
 
@@ -990,6 +1178,33 @@ async def _api_state(request: Request) -> JSONResponse:
     return _json_response(build_state_dto(context.app))
 
 
+async def _submit_device_command(
+    context: _WebContext, art_params: dict, device_config: Any, *,
+    action: str, what: str,
+) -> JSONResponse:
+    control = getattr(context.app, "config_control", None)
+    if control is None:
+        return _error(
+            503, "unavailable", "设备控制入口不可用，命令未提交", outcome="unavailable",
+        )
+    try:
+        change = control.submit(art_params, device_config, action=action)
+    except Exception:
+        logger.exception("提交设备命令失败 action=%s", action)
+        return _error(500, "internal_error", "提交设备命令失败")
+
+    try:
+        result = await _await_completion(change.completion, context.action_timeout_s)
+    except asyncio.TimeoutError:
+        return _wait_timeout_response(change, what=what)
+    except Exception:
+        logger.exception(
+            "等待设备命令 #%s 完成回执异常", _get(change, "change_id", "?"),
+        )
+        return _error(500, "internal_error", "等待设备命令完成回执时发生异常")
+    return _device_result_response(result)
+
+
 @_http_endpoint
 async def _api_device_apply(request: Request) -> JSONResponse:
     context = _context(request)
@@ -998,28 +1213,39 @@ async def _api_device_apply(request: Request) -> JSONResponse:
         return forbidden
     body = await _read_json_object(request)
     art_params, device_config = _parse_device_apply(body)
+    return await _submit_device_command(
+        context, art_params, device_config, action="apply", what="设备配置",
+    )
 
-    control = getattr(context.app, "config_control", None)
-    if control is None:
-        return _error(
-            503, "unavailable", "设备控制入口不可用，命令未提交", outcome="unavailable",
-        )
-    try:
-        change = control.submit(art_params, device_config, action="apply")
-    except Exception:
-        logger.exception("提交设备配置命令失败")
-        return _error(500, "internal_error", "提交设备配置命令失败")
 
-    try:
-        result = await _await_completion(change.completion, context.action_timeout_s)
-    except asyncio.TimeoutError:
-        return _wait_timeout_response(change, what="设备配置")
-    except Exception:
-        logger.exception(
-            "等待设备配置命令 #%s 完成回执异常", _get(change, "change_id", "?"),
-        )
-        return _error(500, "internal_error", "等待设备配置完成回执时发生异常")
-    return _device_result_response(result)
+@_http_endpoint
+async def _api_device_test(request: Request) -> JSONResponse:
+    context = _context(request)
+    forbidden = _write_guard(request, context.token)
+    if forbidden is not None:
+        return forbidden
+    body = await _read_json_object(request)
+    art_params, device_config = _parse_device_apply(body)
+    return await _submit_device_command(
+        context, art_params, device_config, action="test", what="设备通讯测试",
+    )
+
+
+@_http_endpoint
+async def _api_device_retry(request: Request) -> JSONResponse:
+    context = _context(request)
+    forbidden = _write_guard(request, context.token)
+    if forbidden is not None:
+        return forbidden
+    body = await _read_json_object(request)
+    _require_exact_keys(body, (), "请求体")
+    from scope.hardware.device import DeviceConfig
+
+    # retry 不读取任何页面草稿：空参数 + 默认 DeviceConfig；由 DeviceManager
+    # 使用最后已生效配置执行，因此首次 apply 前/无故障上下文会被核心拒绝。
+    return await _submit_device_command(
+        context, {}, DeviceConfig(), action="retry", what="设备重试",
+    )
 
 
 @_http_endpoint
@@ -1116,6 +1342,215 @@ async def _api_put_config(request: Request) -> JSONResponse:
         "feedback_source": saved_feedback_source,
         "config": saved_config,
     })
+
+
+@_http_endpoint
+async def _api_get_feedback(request: Request) -> JSONResponse:
+    """GET /api/feedback：从 Manager 权威 worker 对象读取完整编辑数据。"""
+    context = _context(request)
+    app = context.app
+    reader = getattr(app, "feedback_workers", None)
+    if not callable(reader):
+        return _error(503, "unavailable", "反馈查询服务不可用")
+    try:
+        snapshot = await reader()
+    except Exception:
+        logger.exception("读取反馈任务失败")
+        return _error(500, "internal_error", "读取反馈任务失败")
+    if not isinstance(snapshot, Mapping):
+        return _error(500, "internal_error", "反馈任务快照无效")
+    workers_raw = snapshot.get("workers")
+    if not isinstance(workers_raw, list):
+        return _error(500, "internal_error", "反馈任务快照缺少 workers 数组")
+    workers = [_json_value(worker) for worker in workers_raw]
+    running_count = _strict_int(snapshot.get("running_count"))
+    if running_count is None:
+        running_count = sum(
+            1 for worker in workers
+            if isinstance(worker, Mapping) and worker.get("status") == "running"
+        )
+    total_count = _strict_int(snapshot.get("total_count"))
+    if total_count is None:
+        total_count = len(workers)
+    return _json_response({
+        "ok": True,
+        "workers": workers,
+        "running_count": running_count,
+        "total_count": total_count,
+    })
+
+
+@_http_endpoint
+async def _api_feedback_add(request: Request) -> JSONResponse:
+    context = _context(request)
+    forbidden = _write_guard(request, context.token)
+    if forbidden is not None:
+        return forbidden
+    body = await _read_json_object(request)
+    worker_id, document = _parse_feedback_add_body(body)
+    return await _wait_feedback_command(
+        context, "add", worker_id, raw_config=document,
+    )
+
+
+@_http_endpoint
+async def _api_feedback_update_pid(request: Request) -> JSONResponse:
+    context = _context(request)
+    forbidden = _write_guard(request, context.token)
+    if forbidden is not None:
+        return forbidden
+    worker_id = request.path_params.get("worker_id", "")
+    body = await _read_json_object(request)
+    _require_exact_keys(body, ("pid_config", "expected_pid_revision"), "请求体")
+    pid_config = _parse_pid_config(body["pid_config"], "pid_config")
+    revision = _parse_expected_pid_revision(body)
+    return await _wait_feedback_command(
+        context, "update_pid", worker_id,
+        pid_config=pid_config, expected_pid_revision=revision,
+    )
+
+
+@_http_endpoint
+async def _api_feedback_update_target(request: Request) -> JSONResponse:
+    context = _context(request)
+    forbidden = _write_guard(request, context.token)
+    if forbidden is not None:
+        return forbidden
+    worker_id = request.path_params.get("worker_id", "")
+    body = await _read_json_object(request)
+    _require_exact_keys(body, ("target", "expected_pid_revision"), "请求体")
+    target = _validate_target_payload(body["target"], "target")
+    revision = _parse_expected_pid_revision(body)
+    return await _wait_feedback_command(
+        context, "update_target", worker_id,
+        target=target, expected_pid_revision=revision,
+    )
+
+
+@_http_endpoint
+async def _api_feedback_pause(request: Request) -> JSONResponse:
+    context = _context(request)
+    forbidden = _write_guard(request, context.token)
+    if forbidden is not None:
+        return forbidden
+    worker_id = request.path_params.get("worker_id", "")
+    body = await _read_json_object(request)
+    _require_exact_keys(body, (), "请求体")
+    return await _wait_feedback_command(context, "pause", worker_id)
+
+
+@_http_endpoint
+async def _api_feedback_resume(request: Request) -> JSONResponse:
+    context = _context(request)
+    forbidden = _write_guard(request, context.token)
+    if forbidden is not None:
+        return forbidden
+    worker_id = request.path_params.get("worker_id", "")
+    body = await _read_json_object(request)
+    _require_exact_keys(body, (), "请求体")
+    return await _wait_feedback_command(context, "resume", worker_id)
+
+
+@_http_endpoint
+async def _api_feedback_remove(request: Request) -> JSONResponse:
+    context = _context(request)
+    forbidden = _write_guard(request, context.token)
+    if forbidden is not None:
+        return forbidden
+    worker_id = request.path_params.get("worker_id", "")
+    return await _wait_feedback_command(context, "remove", worker_id)
+
+
+@_http_endpoint
+async def _api_feedback_batch(request: Request) -> JSONResponse:
+    context = _context(request)
+    forbidden = _write_guard(request, context.token)
+    if forbidden is not None:
+        return forbidden
+    body = await _read_json_object(request)
+    _require_exact_keys(body, ("configs", "expected_measurement_revision"), "请求体")
+    configs = body["configs"]
+    if not isinstance(configs, list):
+        raise _RequestError(400, "invalid_request", "configs 必须是数组")
+    revision = body["expected_measurement_revision"]
+    if type(revision) is not int or revision < 0:
+        raise _RequestError(
+            400, "invalid_request", "expected_measurement_revision 必须是非负整数",
+        )
+    return await _wait_feedback_command(
+        context, "load_batch", "web",
+        config_list=configs, expected_measurement_revision=revision,
+    )
+
+
+@_http_endpoint
+async def _api_config_restore(request: Request) -> JSONResponse:
+    """显式恢复：完整测量快照 applied 后才按实际 revision 提交反馈批次。"""
+    context = _context(request)
+    forbidden = _write_guard(request, context.token)
+    if forbidden is not None:
+        return forbidden
+    body = await _read_json_object(request)
+    _require_exact_keys(body, ("config", "restore_feedback"), "请求体")
+    if type(body["restore_feedback"]) is not bool:
+        raise _RequestError(400, "invalid_request", "restore_feedback 必须是布尔值")
+    doc = body["config"]
+    if not isinstance(doc, dict):
+        raise _RequestError(400, "config_invalid", "config 必须是 JSON 对象")
+    # 结构/类型/有限数校验；业务合法性由测量/反馈核心整组裁决。
+    validate_config_document(doc)
+    app = context.app
+    starter = getattr(app, "start_restore", None)
+    if not callable(starter):
+        return _error(503, "unavailable", "恢复服务不可用，未提交恢复", outcome="unavailable")
+    try:
+        op = starter(doc, restore_feedback=body["restore_feedback"], source="web")
+    except RuntimeError as exc:
+        return _error(503, "unavailable", f"恢复服务不可用，未提交恢复：{exc}", outcome="unavailable")
+    except Exception:
+        logger.exception("提交配置恢复失败")
+        return _error(500, "internal_error", "提交配置恢复失败")
+    try:
+        result = await _await_completion(op.completion, context.action_timeout_s)
+    except asyncio.TimeoutError:
+        expire = getattr(app, "expire_restore", None)
+        expired = None
+        if callable(expire):
+            try:
+                expired = expire(
+                    op.restore_id,
+                    "等待恢复完成回执超时，结果未知；未恢复反馈。请读取当前状态，不要自动重试。",
+                )
+            except Exception:
+                logger.exception("超时后取消未投递恢复失败 restore_id=%s", op.restore_id)
+        if isinstance(expired, Mapping):
+            payload = dict(expired)
+            payload["outcome"] = "unknown"
+            payload["error_code"] = "wait_timeout"
+            return _json_response(payload, 504)
+        return _json_response({
+            "ok": False,
+            "restore_id": op.restore_id,
+            "outcome": "unknown",
+            "error_code": "wait_timeout",
+            "message": (
+                "等待恢复完成回执超时；核心仍在后台执行或结果尚未回执，结果未知。"
+                "请重新读取当前状态，不要自动重试。"
+            ),
+            "measurement_revision": None,
+            "measurement": None,
+            "feedback": None,
+        }, 504)
+    except Exception:
+        logger.exception("等待配置恢复 #%s 完成回执异常", op.restore_id)
+        return _error(500, "internal_error", "等待配置恢复完成回执时发生异常")
+    if not isinstance(result, Mapping):
+        return _error(500, "internal_error", "配置恢复回执无效")
+    payload = dict(result)
+    if payload.get("outcome") == "unknown":
+        payload.setdefault("error_code", "wait_timeout")
+        return _json_response(payload, 504)
+    return _json_response(payload, 200)
 
 
 async def _serve_index(request: Request) -> Any:
@@ -1741,7 +2176,9 @@ def create_web_app(
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("action_timeout_s 必须是有限正数")
     if settings is None:
-        settings = SettingsStore()
+        # 让 Web 与应用共用同一 store（当应用注入了 settings 时），避免读写分离。
+        app_settings = getattr(app, "settings", None)
+        settings = app_settings if app_settings is not None else SettingsStore()
     if not callable(getattr(settings, "load", None)) or not callable(getattr(settings, "save", None)):
         raise TypeError("settings 必须提供 load() 与 save(doc)")
 
@@ -1762,9 +2199,35 @@ def create_web_app(
         Route("/index.html", _serve_index, methods=["GET"]),
         Route("/api/state", _api_state, methods=["GET"]),
         Route("/api/device/apply", _api_device_apply, methods=["POST"]),
+        Route("/api/device/test", _api_device_test, methods=["POST"]),
+        Route("/api/device/retry", _api_device_retry, methods=["POST"]),
         Route("/api/measurements", _api_measurements, methods=["PUT"]),
         Route("/api/config", _api_get_config, methods=["GET"]),
         Route("/api/config", _api_put_config, methods=["PUT"]),
+        Route("/api/config/restore", _api_config_restore, methods=["POST"]),
+        Route("/api/feedback", _api_get_feedback, methods=["GET"]),
+        Route("/api/feedback/workers", _api_feedback_add, methods=["POST"]),
+        Route(
+            "/api/feedback/workers/{worker_id}/pid",
+            _api_feedback_update_pid, methods=["PUT"],
+        ),
+        Route(
+            "/api/feedback/workers/{worker_id}/target",
+            _api_feedback_update_target, methods=["PUT"],
+        ),
+        Route(
+            "/api/feedback/workers/{worker_id}/pause",
+            _api_feedback_pause, methods=["POST"],
+        ),
+        Route(
+            "/api/feedback/workers/{worker_id}/resume",
+            _api_feedback_resume, methods=["POST"],
+        ),
+        Route(
+            "/api/feedback/workers/{worker_id}",
+            _api_feedback_remove, methods=["DELETE"],
+        ),
+        Route("/api/feedback/batch", _api_feedback_batch, methods=["POST"]),
         WebSocketRoute("/api/stream", _ws_stream),
         Mount(
             "/",

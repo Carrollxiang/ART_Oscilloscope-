@@ -9,7 +9,7 @@ import logging
 from typing import Optional
 
 from scope.runtime import EventBus
-from .feedback_command import FeedbackCommand
+from .feedback_command import TARGET_UNSET, FeedbackCommand
 from .feedback_manager import FeedbackManager
 from .feedback_control import FeedbackControl
 
@@ -76,9 +76,13 @@ class FeedbackCommandWorker:
         result = {}
         try:
             if command.action == "add":
-                if command.config is None:
+                if command.config is not None:
+                    config = command.config
+                elif command.raw_config is not None:
+                    config = self._feedback_manager.parse_worker_config(command.raw_config)
+                else:
                     raise ValueError("add command requires config")
-                await self._feedback_manager.add_worker(command.config)
+                await self._feedback_manager.add_worker(config)
             elif command.action == "pause":
                 await self._feedback_manager.pause_worker(command.worker_id)
             elif command.action == "resume":
@@ -98,11 +102,18 @@ class FeedbackCommandWorker:
                     command.worker_id, command.setpoint,
                 )
             elif command.action == "update_target":
-                if command.config is None or command.config.target is None:
-                    raise ValueError("update_target command requires config with target")
+                # 区分“未提供目标”与“显式 target=null 移除目标”：
+                # 未提供 target 时兼容旧调用方从 config.target 读取；缺 config 仍拒绝。
+                if command.target is not TARGET_UNSET:
+                    target = command.target
+                elif command.config is not None:
+                    target = command.config.target
+                else:
+                    raise ValueError("update_target command requires target or config")
                 await self._feedback_manager.update_worker_target(
                     command.worker_id,
-                    command.config.target,
+                    target,
+                    expected_pid_revision=command.expected_pid_revision,
                 )
             elif command.action == "load_batch":
                 if command.config_list is None:

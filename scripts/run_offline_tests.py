@@ -29,6 +29,7 @@ TEST_GROUPS = {
     "config": ("test_config_manager.py",),
     "application": ("test_application.py",),
     "web": ("test_web.py", "test_display_decimation.py"),
+    "phase2": ("test_phase2_web.py", "test_phase2_restore.py"),
     "tooling": ("test_offline_tests.py",),
     "e2e-web": ("e2e/test_web_flow.py",),
     "e2e-art": ("e2e/test_art_acceptance.py",),
