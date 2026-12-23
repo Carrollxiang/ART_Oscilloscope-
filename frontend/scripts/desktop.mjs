@@ -277,6 +277,50 @@ async function inspectTools() {
   check(await byId('watch-detail').getAttribute('data-worker') === 'w1', '多页操作返回原任务');
 }
 
+async function checkProbeStability() {
+  // 同一查询跨帧保留，显示点的时间、正负号、尾零和缺测都可能变化。
+  await page.mouse.move(10, 8);
+  for (const [mode, query] of [['单点', 'CH5 98.367'], ['区间', 'CH5 97-101 ms']]) {
+    await byId('wave-lookup').fill(query);
+    await byId('wave-lookup').press('Enter');
+    const readings = await page.evaluate(async firstFrame => {
+      const channels = new URL(window.testSocket.url).searchParams.get('channels').split(',').map(Number);
+      const samples = [
+        [98.367, -.7503, 1.052], [98.36, .75, 1], [98, 0, 0],
+        [98.4, .000123, .000124], [98.367, -1e-8, 1e-7], [98.367, null, null],
+      ];
+      const rows = [];
+      for (const [i, [time, low, high]] of samples.entries()) {
+        window.testSocket.push('waveform', {
+          device_generation: 1, source: 'simulator', sequence_num: firstFrame + i, age_s: 0, n_samples: 6000,
+          sample_rate: 30000, time_ms: [0, time, 99, 199.9],
+          channels: channels.map(channel => ({ channel, values: [0, low, high, 0] })),
+        });
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const probe = document.querySelector('[data-testid="probe-reading"]');
+        const matches = document.querySelectorAll('[data-testid="probe-matches"] button');
+        const clear = probe.querySelector('[aria-label="清除读数"]');
+        const boxes = [probe, clear, ...matches, document.querySelector('[data-testid="frame-details"]')].map(el => {
+          const { x, y, width, height } = el.getBoundingClientRect();
+          return [x, y, width, height];
+        });
+        rows.push({ text: probe.innerText, boxes });
+      }
+      return rows;
+    }, mode === '单点' ? 9 : 99);
+    const texts = readings.map(row => row.text);
+    check(texts[0].includes('-0.7503') && texts[1].includes('0.7500') && texts[2].includes('0.0000') &&
+      (mode === '区间' || texts[3].includes('0.000123')) && texts[4].includes('e-8') &&
+      texts[5].includes(mode === '单点' ? '—' : '无有效显示点'), mode + '读数随帧更新，保留小电压和缺测提示');
+    assert.ok(readings[0].boxes.length >= 5, '至少应有两个重叠窗口可供选择');
+    for (const row of readings.slice(1)) {
+      assert.deepEqual(row.boxes, readings[0].boxes, mode + '读数变化使按钮移位 ' + row.text);
+    }
+    await click('probe-reading');
+    check(await byId('probe-matches').isHidden(), mode + '读数变化时按钮位置及尺寸不变，单击可清除');
+  }
+}
+
 async function checkNavigation() {
   // 全部任务暂停时，宽屏仍能在主视图旁找到四个工具。计数是定位入口，点击不提交命令。
   await page.evaluate(snapshot => {
@@ -398,6 +442,7 @@ async function run() {
   const view = await byId('waveform-canvas').getAttribute('data-view-tmin');
   check(Number(view) > 0, '总览定位显式缩放到测量窗');
   await click('waveform-reset-view');
+  await checkProbeStability();
   await page.evaluate(() => {
     const t = Array.from({ length: 1001 }, (_, i) => i / 5);
     const channels = new URL(window.testSocket.url).searchParams.get('channels').split(',').map(Number);

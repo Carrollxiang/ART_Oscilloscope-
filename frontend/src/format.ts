@@ -178,23 +178,24 @@ export function feedbackSourceLabel(source: string): string {
   }
 }
 
-/** 保留小数的可读数值：极小/极大值避免显示成 0 或一长串。 */
-export function formatNumber(value: unknown, digits = 4): string {
+/** 连续刷新的探针读数可保留尾零。极小/极大值仍使用科学计数法。 */
+export function formatNumber(value: unknown, digits = 4, mode: 'compact' | 'fixed' = 'compact'): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   const abs = Math.abs(value);
   if (abs !== 0 && (abs < 10 ** -digits || abs >= 1e7)) {
     return value.toExponential(3);
   }
+  if (mode === 'fixed') return value.toFixed(digits);
   if (Number.isInteger(value)) return String(value);
   return value.toFixed(digits).replace(/\.?0+$/, '');
 }
 
-export function formatReading(value: unknown, feature: string): string {
+export function formatReading(value: unknown, feature: string, mode: 'compact' | 'fixed' = 'compact'): string {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   const unit = String(feature ?? '').trim().toLowerCase() === 'ratio' ? '' : ' V';
   const abs = Math.abs(value);
   const digits = abs !== 0 && abs < 0.01 ? 6 : 4;
-  return `${formatNumber(value, digits)}${unit}`;
+  return `${formatNumber(value, digits, mode)}${unit}`;
 }
 
 export function formatMs(value: number): string {

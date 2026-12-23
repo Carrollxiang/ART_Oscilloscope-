@@ -371,19 +371,35 @@ button.watch-row:focus-visible, button.index-row:focus-visible { outline-offset:
 .wave-stage .wave-overlay-text { border-radius: 6px; background: #242629f5; color: #eef0ea; border: 1px solid #ffffff26; }
 .wave-stage .wave-overlay-text strong { color: inherit; }
 .wave-stage .wave-overlay-text p { color: #bdc1c6; }
-.probe-bar { min-height: 38px; padding: 4px 8px; gap: 8px; font-size: 12px; }
+.probe-bar { min-height: 38px; padding: 4px 8px; gap: 8px; font-size: 12px; container-type: inline-size; }
 .probe-query { position: relative; flex: none; }
 .probe-query input { width: clamp(150px, 13vw, 218px); padding: 4px 25px 4px 8px; font: 12px var(--sans); }
 .probe-query .inline-key { position: absolute; right: 3px; top: 0; font-size: 15px; }
 .worker-finder input { width: clamp(195px, 17vw, 310px); padding-right: 42px; }
 .worker-finder .mono { font-size: 12px; }
 .plot-help { color: var(--muted); font-size: 11px; }
-.probe-value { font-weight: 650; color: var(--text); white-space: pre; font-size: 13px; }
+/* 单点与区间各自固定列宽，符号、精度或缺测变化不会推移清除键和匹配窗口。 */
+.probe-value {
+  --time-ch: 11;
+  --voltage-ch: 13;
+  display: inline-grid; flex: none; align-items: baseline;
+  grid-template-columns: 4ch calc(var(--time-ch) * 1ch) calc(var(--voltage-ch) * 1ch) 1ch;
+  column-gap: .8ch; font-size: 13px; font-weight: 650; color: var(--text); white-space: nowrap; text-align: right;
+}
+.probe-value.is-range { --time-ch: 20; --voltage-ch: 22; }
+.probe-value > span:first-child { text-align: left; }
+/* 仅超出预留字符数的长读数缩小，保留完整的指数和单位。 */
+.probe-time { text-align: center; font-size: min(1em, calc(1em * var(--time-ch) / var(--reading-ch))); }
+.probe-voltage { display: flex; justify-content: space-between; font-size: min(1em, calc(1em * var(--voltage-ch) / var(--reading-ch))); }
 .probe-value:hover { color: var(--accent); }
 .probe-prompt { color: var(--muted); }
-.match-list { min-width: 0; display: flex; gap: 4px; overflow-x: auto; }
-.frame-details { position: relative; flex: none; }
-.frame-details summary { display: block; cursor: pointer; color: var(--muted); }
+.match-list { min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+.frame-details { position: relative; flex: none; margin-left: auto; }
+.frame-details summary { display: block; min-width: 11ch; text-align: right; white-space: nowrap; cursor: pointer; color: var(--muted); }
+@container (max-width: 770px) {
+  .probe-value.is-range { column-gap: .55ch; font-size: 11.5px; }
+  .probe-query:has(+ .is-range) input { width: 136px; padding-inline: 5px 18px; }
+}
 .frame-details .instrument-pop { top: auto; right: 0; bottom: 30px; width: min(57vw, 650px); }
 .frame-details .wave-under { margin-top: 0; padding-bottom: 8px; }
 .frame-details .legend-item { border-radius: 4px; }

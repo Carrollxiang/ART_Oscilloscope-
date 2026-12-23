@@ -331,20 +331,27 @@ const sampleIndex = computed(() => {
 });
 const cursorReadout = computed(() => {
   const p = cursor.value;
-  if (!p) return '';
+  if (!p) return null;
   const wf = scope.waveform;
   const values = channelValueMap.value.get(p.ch);
   const channel = channelLabel(p.ch);
   if (p.start !== undefined) {
     const left = Math.min(p.start, p.t), right = Math.max(p.start, p.t);
     const range = wf && values ? sampleRange(wf.time_ms, values, left, right) : null;
-    const value = range ? '≈ ' + formatNumber(range.low, 4) + '–' + formatNumber(range.high, 4) + ' V' : '无有效显示点';
-    return channel + '  ' + formatNumber(left, 3) + '–' + formatNumber(right, 3) + ' ms  ' + value;
+    return {
+      channel, interval: true,
+      time: `${formatNumber(left, 3, 'fixed')}–${formatNumber(right, 3, 'fixed')} ms`,
+      voltage: range ? `${formatNumber(range.low, 4, 'fixed')} – ${formatNumber(range.high, 4, 'fixed')} V` : null,
+    };
   }
   const i = sampleIndex.value;
   const v = values?.[i];
   const t = wf?.time_ms[i] ?? p.t;
-  return channel + '  ' + formatNumber(t, 3) + ' ms  ' + (v != null ? '≈ ' + formatReading(v, 'Mean') : '—');
+  return {
+    channel, interval: false,
+    time: `${formatNumber(t, 3, 'fixed')} ms`,
+    voltage: v != null ? formatReading(v, 'Mean', 'fixed') : null,
+  };
 });
 
 function matching(p: Probe) {
@@ -1285,8 +1292,16 @@ onBeforeUnmount(() => {
         <button type="submit" class="inline-key" aria-label="查找">↵</button>
       </form>
       <span v-if="lookupHint" class="warning" role="status">{{ lookupHint }}</span>
-      <button v-else-if="cursor" class="probe-value mono" data-testid="probe-reading" @click="clearProbe"
-        title="显示抽稀后最近点或范围内的电压上下界。单击清除">{{ cursorReadout }} ×</button>
+      <button v-else-if="cursorReadout" type="button" class="probe-value mono" :class="{ 'is-range': cursorReadout.interval }"
+        data-testid="probe-reading" @click="clearProbe" title="显示抽稀后最近点或范围内的电压上下界。单击清除">
+        <span>{{ cursorReadout.channel }}</span>
+        <span class="probe-time" :style="{ '--reading-ch': cursorReadout.time.length }">{{ cursorReadout.time }}</span>
+        <span v-if="cursorReadout.voltage" class="probe-voltage" :style="{ '--reading-ch': cursorReadout.voltage.length + 2 }">
+          <span>≈</span>{{ cursorReadout.voltage }}
+        </span>
+        <span v-else>{{ cursorReadout.interval ? '无有效显示点' : '—' }}</span>
+        <span aria-label="清除读数">×</span>
+      </button>
       <span v-else class="probe-prompt">点击固定时刻，拖动查区间</span>
       <div v-if="matches.length" class="match-list" data-testid="probe-matches">
         <button v-for="w in matches" :key="w.tag" type="button" class="small-key mono" :aria-pressed="w.selected"
@@ -1295,7 +1310,6 @@ onBeforeUnmount(() => {
           {{ channelLabel(w.spec.channel) }} {{ w.tag }}
         </button>
       </div>
-      <span class="grow"></span>
       <details class="frame-details">
         <summary class="mono" data-testid="frame-details">{{ scope.waveform ? '#' + scope.waveform.sequence_num : '帧信息' }} ▴</summary>
         <div class="instrument-pop">
