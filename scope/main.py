@@ -73,6 +73,10 @@ def build_argument_parser() -> argparse.ArgumentParser:
         "--demo-30", action="store_true",
         help="仅与 --mock 联用：使用临时配置启动模拟采集和 30 个无输出目标的反馈任务，关闭 RPyC",
     )
+    parser.add_argument(
+        "--no-auto-start", action="store_true",
+        help="启动时不自动写入默认设备配置开始采集，保持等待手动 apply",
+    )
     parser.add_argument("--no-rpyc", action="store_true", help="关闭默认开启的反馈 RPyC 服务")
     parser.add_argument(
         "--rpyc-host", default=DEFAULT_RPYC_HOST, help="反馈 RPyC 监听地址（默认 127.0.0.1）",
@@ -106,9 +110,15 @@ def _log_startup_mode(args: argparse.Namespace) -> None:
     if args.demo_30:
         logger.info("30 路演示：自动模拟采集，无真实输出。保存的配置只在本次演示有效，退出后清除。")
     elif args.mock:
-        logger.info("🟡 启动模式: mock — 仅允许显式 apply 启动模拟器，不连接 ART 硬件")
+        if args.no_auto_start:
+            logger.info("🟡 启动模式: mock (--no-auto-start) — 等待显式 apply 启动模拟器，不连接 ART 硬件")
+        else:
+            logger.info("🟡 启动模式: mock — 启动后自动应用默认配置开始模拟采集，不连接 ART 硬件")
     else:
-        logger.info("🟢 启动模式: hardware — 显式 apply 后连接 ART 采集卡 (添加 --mock 使用模拟数据)")
+        if args.no_auto_start:
+            logger.info("🟢 启动模式: hardware (--no-auto-start) — 等待显式 apply 后连接 ART 采集卡")
+        else:
+            logger.info("🟢 启动模式: hardware — 启动后自动应用设备配置开始采集（真实反馈输出仍需人工放行）")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -189,6 +199,7 @@ def _serve(
         settings=settings,
         # 演示在 start() 后主动发起同一次启动恢复，拿到回执后才单独提交模拟 apply。
         restore_config_on_start=demo is None,
+        auto_apply_device_on_start=demo is None and not args.no_auto_start,
         diagnostic_path=str(settings.user_path.with_name("hardware.jsonl")) if demo else "logs/hardware.jsonl",
         history_config=history_config,
         history_config_error=history_config_error,
@@ -210,7 +221,13 @@ def _serve(
             "数字示波器服务已启动: http://%s:%s/ (instance=%s, RPyC=%s, %s)",
             display_host, args.port, application.instance_id,
             "开启" if rpyc_enabled else "关闭",
-            "30 路演示，模拟采集已启动" if demo else "启动恢复仅恢复测量/反馈，不自动应用设备或采集",
+            "30 路演示，模拟采集已启动"
+            if demo
+            else (
+                "已跳过自动采集（--no-auto-start）"
+                if args.no_auto_start
+                else "已自动应用默认设备配置开始采集，真实反馈输出仍需人工放行"
+            ),
         )
         uvicorn.run(web_app, host=args.host, port=args.port, log_level="info")
     except KeyboardInterrupt:

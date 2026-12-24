@@ -497,3 +497,85 @@ def test_demo_rejected_simulator_apply_does_not_serve(isolated_entry, monkeypatc
     assert "演示模拟采集启动失败" in caplog.text
     start.assert_called_once()
     serve.assert_not_called()
+
+
+def test_auto_apply_device_on_start_starts_acquisition_from_config(tmp_path):
+    """开启 auto_apply_device_on_start 且配置含有效 device 段时，启动即自动 apply 并采数。"""
+    import json
+    from dataclasses import asdict
+    from scope.config.settings import SettingsStore
+    from scope.hardware.device import DeviceConfig
+    from scope.hardware.device_settings import DeviceSettings, default_art_params
+
+    device = DeviceSettings(
+        params={**default_art_params(), "device_name": "AutoDev"},
+        config=DeviceConfig(sample_rate=30_000, record_length=3_000),
+    )
+    user_path = tmp_path / "config.json"
+    user_path.write_text(
+        json.dumps({
+            "device": asdict(device),
+            "measurements": [{"tag": "m0", "channel": 0, "start_ms": 0.0, "end_ms": 10.0, "feature": "Mean"}],
+            "feedback_workers": [],
+        }),
+        encoding="utf-8",
+    )
+    store = SettingsStore(user_path=user_path, project_default_path=tmp_path / "default.json")
+    app = ScopeApplication(
+        mock=True,
+        rpyc_enabled=False,
+        settings=store,
+        restore_config_on_start=True,
+        auto_apply_device_on_start=True,
+        diagnostic_path=str(tmp_path / "logs" / "hardware.jsonl"),
+    )
+    try:
+        app.start()
+        wait_until(
+            lambda: (
+                app.authoritative_state()["device_status"].state == "simulating"
+                and app.authoritative_state()["latest_fitted"] is not None
+                and "m0" in app.authoritative_state()["latest_fitted"].event_measurements
+            ),
+            timeout=6.0,
+            message="启动自动应用设备配置后应进入模拟采集并产出含 m0 的有效帧",
+        )
+        state = app.authoritative_state()
+        assert state["device_status"].active.sample_rate == 30_000
+        assert state["device_status"].active.record_length == 3_000
+        assert "m0" in state["latest_fitted"].event_measurements
+    finally:
+        app.stop()
+    wait_until(lambda: not runtime_threads(), message="自动采集停止后退出全部运行时线程")
+
+
+def test_auto_apply_device_skips_invalid_device_and_cli_supports_no_auto_start(tmp_path, caplog):
+    """空/缺失 device 段安全跳过不报错；CLI 默认自动采集，--no-auto-start 可显式关闭。"""
+    import json
+    from scope import main as entry
+    from scope.config.settings import SettingsStore
+
+    parser = entry.build_argument_parser()
+    assert parser.parse_args([]).no_auto_start is False
+    assert parser.parse_args(["--no-auto-start"]).no_auto_start is True
+
+    user_path = tmp_path / "empty_device.json"
+    user_path.write_text(
+        json.dumps({"device": {"params": {}, "config": {}}, "measurements": [], "feedback_workers": []}),
+        encoding="utf-8",
+    )
+    store = SettingsStore(user_path=user_path, project_default_path=tmp_path / "default.json")
+    app = ScopeApplication(
+        mock=True,
+        rpyc_enabled=False,
+        settings=store,
+        auto_apply_device_on_start=True,
+        diagnostic_path=str(tmp_path / "logs" / "hardware.jsonl"),
+    )
+    try:
+        app.start()
+        assert app.authoritative_state()["device_status"].state == "stopped"
+        assert "启动自动应用设备配置已跳过" in caplog.text
+    finally:
+        app.stop()
+    wait_until(lambda: not runtime_threads(), message="跳过自动采集后退出全部运行时线程")

@@ -20,7 +20,8 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from scope.config.settings import ConfigError, SettingsStore
-from scope.hardware import DeviceManager, SimulatorDevice
+from scope.hardware import DeviceConfig, DeviceManager, SimulatorDevice
+from scope.hardware.device_settings import DeviceSettings
 from scope.history.config import coerce_history_config
 from scope.history.recorder import HistoryRecorder, disabled_history_status
 from scope.io.feedback_command import FeedbackCommand, command_result_dto
@@ -58,8 +59,43 @@ _MEASUREMENT_SPEC_FIELDS: tuple[str, ...] = (
     "numerator_tag", "denominator_tag", "plateau_check",
     "plateau_abs_v", "plateau_rel",
 )
+_DEVICE_CONFIG_FIELDS: tuple[str, ...] = (
+    "sample_rate", "channels_enabled", "vertical_ranges",
+    "channel_min_vals", "channel_max_vals",
+    "trigger_source", "trigger_level", "trigger_slope",
+    "record_length", "acquisition_mode",
+)
 _RESTORE_SOURCES = ("startup", "web")
 _MISSING = object()
+
+
+def device_settings_from_config(config: Any) -> DeviceSettings:
+    """从完整配置文档的 ``device`` 段构造并校验 :class:`DeviceSettings`。
+
+    要求文档中显式包含完整的 ``device.params`` 与 ``device.config`` 对象；
+    缺失或为空时抛出 ``ValueError``，避免用隐式默认值意外连接硬件。
+    """
+    if not isinstance(config, Mapping):
+        raise ValueError("配置文档必须是对象")
+    device = config.get("device")
+    if not isinstance(device, Mapping):
+        raise ValueError("配置文档缺少 device 段")
+    raw_params = device.get("params")
+    raw_cfg = device.get("config")
+    if not isinstance(raw_params, Mapping) or not raw_params:
+        raise ValueError("配置文档缺少有效的 device.params")
+    if not isinstance(raw_cfg, Mapping) or not raw_cfg:
+        raise ValueError("配置文档缺少有效的 device.config")
+    cfg_kwargs = {
+        key: copy.deepcopy(raw_cfg[key])
+        for key in _DEVICE_CONFIG_FIELDS
+        if key in raw_cfg
+    }
+    try:
+        device_cfg = DeviceConfig(**cfg_kwargs)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"device.config 无效: {exc}") from exc
+    return DeviceSettings.validated(dict(raw_params), device_cfg)
 
 
 def measurement_specs_from_config(config: Any) -> list[MeasurementSpec]:
@@ -203,6 +239,7 @@ class ScopeApplication:
         diagnostic_path: str = "logs/hardware.jsonl",
         settings: Any = None,
         restore_config_on_start: bool = False,
+        auto_apply_device_on_start: bool = False,
         restore_timeout_s: float = _RESTORE_DEFAULT_TIMEOUT_S,
         history_config: Any = None,
         history_config_error: str = "",
@@ -219,11 +256,12 @@ class ScopeApplication:
             raise ValueError("restore_timeout_s 必须是有限正数")
         self.restore_timeout_s: float = timeout
         self.restore_config_on_start: bool = bool(restore_config_on_start)
+        self.auto_apply_device_on_start: bool = bool(auto_apply_device_on_start)
         if settings is not None and not callable(getattr(settings, "load", None)):
             raise TypeError("settings 必须提供 load() 方法")
-        # 默认不读取真实用户配置（默认 config/config.json）：只有显式开启启动恢复且未注入 settings
-        # 时才构造默认 SettingsStore；main 会同时把同一 store 交给 Web 复用。
-        if settings is None and self.restore_config_on_start:
+        # 默认不读取真实用户配置（默认 config/config.json）：只有显式开启启动恢复或自动应用设备
+        # 且未注入 settings 时才构造默认 SettingsStore；main 会同时把同一 store 交给 Web 复用。
+        if settings is None and (self.restore_config_on_start or self.auto_apply_device_on_start):
             settings = SettingsStore()
         self._settings: Any = settings
 
@@ -522,10 +560,15 @@ class ScopeApplication:
                 # 因此设备线程启动后只消费命令和 service_recovery，不打开设备。
                 self._config_worker.start()
 
-                # 启动恢复：只提交测量/反馈配置，不应用设备、不等待新帧。
+                # 启动恢复：提交测量/反馈配置（真实目标保持暂停，不自动放行输出）。
                 # 默认关闭以隔离单测与真实用户配置（config/config.json）；main 显式开启。
                 if self.restore_config_on_start and self._settings is not None:
                     self._begin_startup_restore()
+
+                # 启动自动应用设备配置：默认关闭以隔离单测；main 正式入口显式开启，
+                # 经共享 ConfigControl 异步提交 apply 让采集先跑起来（不自动放行真实反馈输出）。
+                if self.auto_apply_device_on_start and self._settings is not None:
+                    self._begin_startup_device_apply()
             except BaseException:
                 logger.exception("ScopeApplication 启动失败，回滚已启动资源")
                 self._closed = True
@@ -535,6 +578,35 @@ class ScopeApplication:
                 "ScopeApplication 已启动 instance=%s mock=%s",
                 self.instance_id, self.mock,
             )
+
+    def _begin_startup_device_apply(self) -> None:
+        """从配置存储读取设备段并经共享 ConfigControl 非阻塞提交 apply。
+
+        配置缺失或校验失败时只记录日志并跳过，不阻塞服务启动。
+        """
+        try:
+            loaded = self._settings.load()
+            document = loaded.get("config") if isinstance(loaded, Mapping) else getattr(loaded, "config", None)
+            if document is None and isinstance(loaded, Mapping):
+                document = loaded
+            device_settings = device_settings_from_config(document)
+        except Exception as exc:
+            logger.warning("启动自动应用设备配置已跳过（配置无效或缺失）: %s", exc)
+            return
+        try:
+            self.config_control.submit(
+                device_settings.params, device_settings.config, action="apply",
+            )
+            logger.info(
+                "启动已提交默认设备配置: device=%s channels=%s rate=%s len=%s mode=%s",
+                device_settings.params.get("device_name"),
+                device_settings.params.get("ai_channels"),
+                device_settings.config.sample_rate,
+                device_settings.config.record_length,
+                device_settings.config.acquisition_mode,
+            )
+        except Exception:
+            logger.exception("启动自动提交设备配置失败（不影响服务继续运行）")
 
     def stop(self) -> None:
         """阻止新命令、完成队列回执、撤销设备并按依赖回收线程；幂等。"""
