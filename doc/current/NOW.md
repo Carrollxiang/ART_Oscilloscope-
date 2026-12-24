@@ -14,6 +14,36 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md)、[EventBus 规范](../specs/EVENTBUS_SPEC.md) 及 [历史记录规范](../specs/HISTORY_SPEC.md) 为准。
 
+## 2026-12-24 历史 app 层验收改用注入时钟，去掉真实 UTC 相位忙等（工作树）
+
+基线为 `feat/vue` 的 `c97d49619383afb34236b55648fd2ff19acd89fa` 上的未提交工作树（接上一节“历史记录器时钟可注入”）。上一节只加了注入点；本节把 `tests/test_history_e2e.py` 的 11 个 `running_history_app` 用例切到受控时钟，并修掉一个依赖现场目录的断言。
+
+- `tests/test_history_e2e.py`：`running_history_app` 注入 `FakeClock`（起始墙钟对齐 `interval` 边界、`history_poll_interval_s=0.005`）并把 `env.clock` 暴露给用例；删除 `_wait_phase`（原实现按真实 UTC 相位轮询，平均等 `interval/2`，10 处调用）。用例改用 `env.clock.advance()/mono()/wall()` 推进区间边界、刷盘周期、故障持续与退出封存点，帧 `acquired_at` 与边界查询同源。注入时钟不自动前进，所以帧批/定义切换/反馈状态变化前显式 `advance(0.05)` 保证发布时序严格递增，退出前再推进一次（封存点早于或等于首帧时尾段区间零长，不会写出）。剩余真实等待只有 `_settle()`（等记录线程消费队列，轮询 5 ms）与 `_wait_until`/`_wait_commit` 条件等待。
+- `tests/test_history_recorder.py`：`test_defaults_are_lazy_and_default_config_has_no_machine_directory` 原先断言默认目录 `~/.digital_scope/history` 不存在，在运行过产品的机器上必然失败（本机存在现场 `history-202612.db`）；改为比较构造 `HistoryConfig` 前后的目录 `exists()` 与 `st_mtime_ns` 不变，保住“构造不创建目录”的原意。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 历史分类 | `--group history` 连跑两次：**186 passed in 31.99s**、**186 passed in 31.37s**；改前同组 185 passed + 1 failed in 43.10s（失败项即上面的现场断言）。 |
+| 相邻回归 | `--group tooling` **9 passed in 0.25s**；`--group application` **10 passed in 3.76s**。 |
+| 分级成本参照 | 9 个使用 `running_history_app` 的节点 **9 passed in 4.83s**；`tests/test_history_e2e.py` 文件级 **35 passed in 15.02s**；`history` 组 **186 passed in 31.92s**。据此在 [回归测试职责](../guides/REGRESSION_TESTS.md#验证分级与最小充分范围) 新增 L0–L5 分级与最小充分范围规则：改共享夹具按受影响节点选，不必整组复跑。 |
+
+`_settle()` 的固定短等未改造（41 处，等后台记录线程消费，需要可观察的已处理计数才能真正替换）；未跑其它分类与浏览器 smoke；未连接实机或真实反馈目标。
+
+## 2026-12-24 历史记录器时钟可由 `ScopeApplication` 注入（工作树）
+
+基线为 `feat/vue` 的 `c97d49619383afb34236b55648fd2ff19acd89fa` 上的未提交工作树。此前 `scope/application.py` 固定用真实时钟构造 `HistoryRecorder`，app 层历史用例只能按真实 UTC 相位忙等（`tests/test_history_e2e.py` 的 `_wait_phase`/`settle`）推进 5 秒区间与刷盘周期。本次只加注入点，不改动既有 e2e 用例。
+
+- `scope/application.py`：`ScopeApplication.__init__` 新增可选 `history_clock`、`history_wall_clock`、`history_poll_interval_s`（默认 `None` → 真实时钟与 50 ms 轮询），经 `_init_history_config(..., recorder_options)` 透传给 `HistoryRecorder`；单调与墙钟只给一个时构造期抛 `ValueError`（两个来源相减会写出错误 UTC 或以 `clock_jump` 误切分段）。`--mock` 不构造记录器，注入不生效；配置语义、状态字段与线程模型不变。
+- `tests/test_history_integration.py`：新增 `_FakeClock` 与两条定向回归——注入时钟后 5 秒区间/1 秒刷盘由 `clock.advance(1.0)` 触发，`last_commit_utc` 落在注入墙钟 `2023-11-14T22:13:2xZ`、月库为 `history-202311.db`（真实时钟下不可能在断言时限内成立）；只注入单调时钟时构造期拒绝且不建目录、不起线程。
+- 文档同步 [历史记录规范](../specs/HISTORY_SPEC.md)（运行时装配新增“时钟注入”）与[架构](../project/ARCHITECTURE.md)（配置与装配）。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 新增用例 | `tests/test_history_integration.py` 两个新节点 → **2 passed in 0.65s**（含模块导入）。 |
+| 相邻回归 | `--group application` → **10 passed in 3.53s**；`--group history` → **185 passed, 1 failed in 43.10s**。该失败是既有环境断言 `tests/test_history_recorder.py::TestHistoryConfig::test_defaults_are_lazy_and_default_config_has_no_machine_directory`（本机存在现场 `~/.digital_scope/history`），改动前后一致，与本次无关。 |
+
+`tests/test_history_e2e.py` 的 `_wait_phase`/`_settle` 尚未改造（改用注入时钟与条件等待是下一步）；未运行其它分类、未跑浏览器 smoke、未连接实机或真实反馈目标。
+
 ## 2026-12-24 另存为的 `feedback_workers` 改为当前运行任务（工作树）
 
 现场反馈：在反馈面板改了 worker 的 device 后再“另存为”，导出文件的 worker 配置完全没变。原因：`buildConfigDoc` 直接沿用读取时的 `rawConfig.feedback_workers`，而反馈面板的编辑经 `FeedbackControl` 只作用于运行任务、不回写配置草稿（此前文档如此约定）。按用户裁定改为“另存为取当前运行时 worker 配置；读取当前任务失败仍继续另存、沿用文档原值”。

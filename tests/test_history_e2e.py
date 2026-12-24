@@ -881,37 +881,40 @@ def test_definition_switch_and_unrelated_tag_revision(tmp_path, monkeypatch):
         assert s1.revision == 1 and dict(s1.tag_versions) == {
             "keep": 1, "change": 1, "other": 1}
         _settle()
-        _wait_phase(interval, 0.10, 0.22)
-        base_wall = time.time()
+        base_wall = env.clock.wall()
         boundary = math.floor(base_wall / interval) * interval
-        t0 = time.perf_counter()
+        t0 = env.clock.mono()
         publish_fitted(app, seq=1, values={"keep": 10.0, "change": 100.0, "other": 1.0},
                        acquired_at=t0, revision=1)
         publish_fitted(app, seq=2, values={"keep": 20.0, "change": 200.0, "other": 2.0},
                        acquired_at=t0 + 0.02, revision=1)
         _settle(0.04)
+        env.clock.advance(0.05)
 
         # 仅 change 改版：revision 变为 2，keep/other 的 tag_version 保持 1。
         s2 = set_specs(app, [keep, change_v2, other_v1])
         assert s2.revision == 2 and dict(s2.tag_versions) == {
             "keep": 1, "change": 2, "other": 1}
         _settle()
-        t1 = time.perf_counter()
+        env.clock.advance(0.05)
+        t1 = env.clock.mono()
         publish_fitted(app, seq=3, values={"keep": 30.0, "change": 300.0, "other": 3.0},
                        acquired_at=t1, revision=2)
 
         # 仅 other 改版：revision 变为 3，keep 仍为 1、change 仍为 2；
         # 核心的 tag_version 取发生改动的 revision（other → 3），不是每路自增序号。
         _settle(0.04)
+        env.clock.advance(0.05)
         s3 = set_specs(app, [keep, change_v2, other_v2])
         assert s3.revision == 3 and dict(s3.tag_versions) == {
             "keep": 1, "change": 2, "other": 3}
         _settle()
-        t2 = time.perf_counter()
+        env.clock.advance(0.05)
+        t2 = env.clock.mono()
         publish_fitted(app, seq=4, values={"keep": 40.0, "change": 400.0, "other": 4.0},
                        acquired_at=t2, revision=3)
         _settle(0.04)
-        end_phase = time.time() - boundary
+        end_phase = env.clock.wall() - boundary
         assert end_phase < interval - 0.2, f"场景跨越了区间边界: phase={end_phase}"
 
     client = open_viewer(env.directory, tmp_path / "dist")
@@ -1008,58 +1011,65 @@ def test_delete_recreate_and_ratio_source_change(tmp_path, monkeypatch):
         s1 = set_specs(app, [a_mean, b_mean, ratio])
         assert dict(s1.tag_versions) == {"a": 1, "b": 1, "r": 1}
         _settle()
-        _wait_phase(interval, 0.08, 0.18)
-        base_wall = time.time()
+        base_wall = env.clock.wall()
         boundary = math.floor(base_wall / interval) * interval
-        t0 = time.perf_counter()
+        t0 = env.clock.mono()
         publish_fitted(app, seq=1, values={"a": 2.0, "b": 4.0, "r": 0.5},
                        acquired_at=t0, revision=1)
         publish_fitted(app, seq=2, values={"a": 4.0, "b": 4.0, "r": 1.0},
                        acquired_at=t0 + 0.02, revision=1)
         _settle(0.04)
+        env.clock.advance(0.05)
 
         # 改 b 的定义：b 换版本，Ratio 来源变化 → r 也换版本；a 不变。
         s2 = set_specs(app, [a_mean, b_vpp, ratio])
         assert s2.revision == 2 and dict(s2.tag_versions) == {"a": 1, "b": 2, "r": 2}
         _settle()
-        t1 = time.perf_counter()
+        env.clock.advance(0.05)
+        t1 = env.clock.mono()
         publish_fitted(app, seq=3, values={"a": 6.0, "b": 2.0, "r": 3.0},
                        acquired_at=t1, revision=2)
         publish_fitted(app, seq=4, values={"a": 8.0, "b": 2.0, "r": 4.0},
                        acquired_at=t1 + 0.02, revision=2)
         _settle(0.04)
+        env.clock.advance(0.05)
 
         # 删除 a（Ratio 的分子来源）：a 发 removed；r 因来源变化再换版本，帧中无 a/r 有效值。
         s3 = set_specs(app, [b_vpp, ratio])
         assert s3.revision == 3 and dict(s3.tag_versions) == {"b": 2, "r": 3}
         _settle()
-        t2 = time.perf_counter()
+        env.clock.advance(0.05)
+        t2 = env.clock.mono()
         publish_fitted(app, seq=5, values={"b": 3.0},
                        invalid={"r": "分子测量 'a' 本帧无有效值"},
                        acquired_at=t2, revision=3)
         _settle(0.04)
+        env.clock.advance(0.05)
 
         # 同名重建 a（新定义）→ 必须取得新 tag_version（4），而非复用旧 1；r 也随之换版本。
         s4 = set_specs(app, [a_vpp, b_vpp, ratio])
         assert s4.revision == 4
         assert dict(s4.tag_versions) == {"a": 4, "b": 2, "r": 4}
         _settle()
-        t3 = time.perf_counter()
+        env.clock.advance(0.05)
+        t3 = env.clock.mono()
         publish_fitted(app, seq=6, values={"a": 10.0, "b": 2.0, "r": 5.0},
                        acquired_at=t3, revision=4)
         publish_fitted(app, seq=7, values={"a": 12.0, "b": 2.0, "r": 6.0},
                        acquired_at=t3 + 0.02, revision=4)
         _settle(0.04)
+        env.clock.advance(0.05)
 
         # 删除 r：不影响 a/b 的版本与当前行。
         s5 = set_specs(app, [a_vpp, b_vpp])
         assert s5.revision == 5 and dict(s5.tag_versions) == {"a": 4, "b": 2}
         _settle()
-        t4 = time.perf_counter()
+        env.clock.advance(0.05)
+        t4 = env.clock.mono()
         publish_fitted(app, seq=8, values={"a": 14.0, "b": 2.0},
                        acquired_at=t4, revision=5)
         _settle(0.04)
-        assert time.time() - boundary < interval - 0.15, "场景跨越了区间边界"
+        assert env.clock.wall() - boundary < interval - 0.15, "场景跨越了区间边界"
 
     client = open_viewer(env.directory, tmp_path / "dist")
     body = get_json(client, "/api/history/series",
@@ -1150,14 +1160,15 @@ def test_same_month_restart_same_version_attribution(tmp_path, monkeypatch):
         assert s1.revision == 1 and dict(s1.tag_versions) == {
             "same": 1, "stable": 1, "sig": 1}
         _settle()
-        _wait_phase(interval, 0.08, 0.18)
-        boundary = math.floor(time.time() / interval) * interval
-        t0 = time.perf_counter()
+        env1.clock.advance(0.05)
+        boundary = math.floor(env1.clock.wall() / interval) * interval
+        t0 = env1.clock.mono()
         publish_fitted(app1, seq=1, values={"same": 10.0, "stable": 100.0, "sig": 1.0},
                        acquired_at=t0, revision=1)
         publish_fitted(app1, seq=2, values={"same": 20.0, "stable": 200.0, "sig": 2.0},
                        acquired_at=t0 + 0.02, revision=1)
         _settle(0.05)
+        env1.clock.advance(0.05)  # 让退出封存点晚于首帧，尾段区间非零长
 
     # ── 会话 2：同一历史目录、同一 UTC 月；新 session；版本号从 1 重新开始 ──
     with running_history_app(tmp_path, monkeypatch, interval=interval, flush=0.2,
@@ -1173,12 +1184,14 @@ def test_same_month_restart_same_version_attribution(tmp_path, monkeypatch):
         assert s2.revision == 1 and dict(s2.tag_versions) == {
             "same": 1, "stable": 1, "sig": 1}
         _settle()
-        t1 = time.perf_counter()
+        env2.clock.advance(0.05)
+        t1 = env2.clock.mono()
         publish_fitted(app2, seq=1, values={"same": 30.0, "stable": 300.0, "sig": 3.0},
                        acquired_at=t1, revision=1)
         publish_fitted(app2, seq=2, values={"same": 40.0, "stable": 400.0, "sig": 4.0},
                        acquired_at=t1 + 0.02, revision=1)
         _settle(0.05)
+        env2.clock.advance(0.3)  # 越过 flush 周期（0.2s）触发提交，不睡真实时间
         # 重启后的新会话沿用已有月库并成功提交（定义/设备等首批即可见）。
         _wait_commit(app2, timeout=6.0, message="重启后批次提交")
         status2 = history_status(app2)
@@ -1269,15 +1282,15 @@ def test_no_subscription_ratio_and_shared_workers(tmp_path, monkeypatch):
         ])
         assert dict(s1.tag_versions) == {"sig": 1, "den": 1, "ratio_ab": 1}
         _settle()
-        _wait_phase(interval, 0.08, 0.18)
-        boundary = math.floor(time.time() / interval) * interval
-        t0 = time.perf_counter()
+        boundary = math.floor(env.clock.wall() / interval) * interval
+        t0 = env.clock.mono()
         # 此时尚未创建任何反馈 worker：无订阅测量与 Ratio 仍必须记录。
         publish_fitted(app, seq=1, values={"sig": 2.0, "den": 1.0, "ratio_ab": 2.0},
                        acquired_at=t0, revision=1)
         publish_fitted(app, seq=2, values={"sig": 4.0, "den": 2.0, "ratio_ab": 2.0},
                        acquired_at=t0 + 0.02, revision=1)
         _settle(0.05)
+        env.clock.advance(0.05)
 
         # 两个 worker 共用 sig：统计只能存一份。
         _add_worker(app, "w0", "sig", preset=2.0)
@@ -1290,6 +1303,7 @@ def test_no_subscription_ratio_and_shared_workers(tmp_path, monkeypatch):
 
         _wait_until(two_workers, timeout=6.0, message="两个反馈 worker 进入状态快照")
         _settle(0.06)
+        env.clock.advance(0.05)
         _feedback_command(app, "pause", "w0")
 
         def w0_paused():
@@ -1299,14 +1313,16 @@ def test_no_subscription_ratio_and_shared_workers(tmp_path, monkeypatch):
 
         _wait_until(w0_paused, timeout=6.0, message="w0 进入 paused")
         _settle(0.06)
-        t1 = time.perf_counter()
+        env.clock.advance(0.05)
+        t1 = env.clock.mono()
         # 暂停反馈后继续发布有效帧：测量仍记录。
         publish_fitted(app, seq=3, values={"sig": 6.0, "den": 2.0, "ratio_ab": 3.0},
                        acquired_at=t1, revision=1)
         publish_fitted(app, seq=4, values={"sig": 8.0, "den": 2.0, "ratio_ab": 4.0},
                        acquired_at=t1 + 0.02, revision=1)
         _settle(0.06)
-        assert time.time() - boundary < interval - 0.15, "场景跨越了区间边界"
+        env.clock.advance(0.05)
+        assert env.clock.wall() - boundary < interval - 0.15, "场景跨越了区间边界"
 
     client = open_viewer(env.directory, tmp_path / "dist")
     body = get_json(client, "/api/history/series",
@@ -1361,11 +1377,11 @@ def test_feedback_context_and_no_frame_commit(tmp_path, monkeypatch):
         set_specs(app, [MeasurementSpec(tag="sig", channel=0, feature="Mean",
                                         semantic="Sig")])
         _settle()
-        _wait_phase(interval, 0.06, 0.16)
-        boundary = math.floor(time.time() / interval) * interval
+        boundary = math.floor(env.clock.wall() / interval) * interval
         publish_fitted(app, seq=1, values={"sig": 5.0},
-                       acquired_at=time.perf_counter(), revision=1)
+                       acquired_at=env.clock.mono(), revision=1)
         _settle(0.05)
+        env.clock.advance(flush)
         _add_worker(app, "w0", "sig", preset=2.0)
 
         def snapshot_worker():
@@ -1380,6 +1396,7 @@ def test_feedback_context_and_no_frame_commit(tmp_path, monkeypatch):
         _wait_until(lambda: snapshot_worker() is not None, timeout=6.0,
                     message="w0 首次进入状态快照")
         _settle(0.06)
+        env.clock.advance(flush)
         # 等待一次提交（可能只含首帧与初始反馈状态）
         _wait_commit(app, timeout=6.0, message="首帧提交")
         # 修改设定值：不改 PID 增益，仅 preset_value
@@ -1388,13 +1405,15 @@ def test_feedback_context_and_no_frame_commit(tmp_path, monkeypatch):
                     and snapshot_worker().preset_value == 4.5, timeout=6.0,
                     message="w0 设定值更新为 4.5")
         _settle(0.06)
-        changed_wall = time.time()
+        env.clock.advance(flush)
+        changed_wall = env.clock.wall()
         _feedback_command(app, "pause", "w0")
         _wait_until(lambda: snapshot_worker() is not None
                     and snapshot_worker().status == "paused", timeout=6.0,
                     message="w0 进入 paused")
         _settle(0.06)
-        pause_wall = time.time()
+        pause_wall = env.clock.wall()
+        env.clock.advance(flush + 0.05)  # 无新帧也由注入时钟推进触发提交
         # 此后不发布任何帧；必须仍有时刻晚于暂停观察时间的提交出现。
         _wait_commit(
             app, timeout=6.0,
@@ -1402,12 +1421,12 @@ def test_feedback_context_and_no_frame_commit(tmp_path, monkeypatch):
             message="无新帧时反馈变化仍被提交",
         )
         # 暂停后未再发布任何帧；提交时刻晚于暂停观察时间即证明反馈变化独立于新帧被提交。
-        assert time.time() >= changed_wall
-        assert time.time() >= pause_wall
+        assert env.clock.wall() >= changed_wall
+        assert env.clock.wall() >= pause_wall
 
     client = open_viewer(env.directory, tmp_path / "dist")
     query_from = boundary - interval
-    query_to = time.time() + 1.0
+    query_to = env.clock.wall() + 1.0
     body = get_json(client, "/api/history/series",
                     **{"from": to_iso(query_from), "to": to_iso(query_to),
                        "tags": "sig"})
@@ -1450,35 +1469,37 @@ def test_device_fault_recovery_and_segment_breaks(tmp_path, monkeypatch):
         set_specs(app, [MeasurementSpec(tag="sig", channel=0, feature="Mean",
                                         semantic="Sig")])
         _settle()
-        _wait_phase(interval, 0.05, 0.12)
-        boundary = math.floor(time.time() / interval) * interval
-        t0 = time.perf_counter()
+        boundary = math.floor(env.clock.wall() / interval) * interval
+        t0 = env.clock.mono()
         publish_fitted(app, seq=1, values={"sig": 1.0}, acquired_at=t0, revision=1)
         publish_fitted(app, seq=2, values={"sig": 2.0}, acquired_at=t0 + 0.02,
                        revision=1)
         _settle(0.06)
+        env.clock.advance(0.05)
 
         publish_device(app, state="error", generation=1, message="driver timeout",
                        incident_id="inc-fault", requires_attention=True,
                        recovery_attempt=1)
-        fault_wall = time.time()
+        fault_wall = env.clock.wall()
         _settle(0.06)
         # 保持故障跨越至少两个完整区间（无帧、无采集）
-        time.sleep(interval * 2 + 0.12)
+        env.clock.advance(interval * 2 + 0.12)
         publish_device(app, state="healthy", generation=2)
-        recover_wall = time.time()
+        recover_wall = env.clock.wall()
         _settle(0.06)
-        t1 = time.perf_counter()
+        env.clock.advance(0.05)
+        t1 = env.clock.mono()
         # 恢复后设备为 generation=2 健康 ART：旧代次帧会被丢弃，新帧必须带新代次。
         publish_fitted(app, seq=3, values={"sig": 10.0}, acquired_at=t1,
                        revision=1, generation=2)
         publish_fitted(app, seq=4, values={"sig": 12.0}, acquired_at=t1 + 0.02,
                        revision=1, generation=2)
         _settle(0.06)
+        env.clock.advance(0.05)
 
     client = open_viewer(env.directory, tmp_path / "dist")
     query_from = boundary - interval
-    query_to = time.time() + 1.0
+    query_to = env.clock.wall() + 1.0
     body = get_json(client, "/api/history/series",
                     **{"from": to_iso(query_from), "to": to_iso(query_to),
                        "tags": "sig"})
@@ -1571,9 +1592,8 @@ def test_gap_flags_sequence_and_unknown_definition(tmp_path, monkeypatch):
                                              semantic="Sig")])
         assert s1.revision == 1
         _settle()
-        _wait_phase(interval, 0.08, 0.18)
-        boundary = math.floor(time.time() / interval) * interval
-        t0 = time.perf_counter()
+        boundary = math.floor(env.clock.wall() / interval) * interval
+        t0 = env.clock.mono()
         # 正常帧 1,2；跳号到 5,6（序号缺口）
         for offset, (seq, value) in enumerate([(1, 1.0), (2, 2.0), (5, 5.0), (6, 6.0)]):
             publish_fitted(app, seq=seq, values={"sig": value},
@@ -1587,6 +1607,7 @@ def test_gap_flags_sequence_and_unknown_definition(tmp_path, monkeypatch):
         publish_fitted(app, seq=8, values={"sig": 8.0},
                        acquired_at=t0 + 0.07, revision=1)
         _settle(0.06)
+        env.clock.advance(0.2)  # 让退出封存点晚于最后一帧（仍在同一区间内）
 
     client = open_viewer(env.directory, tmp_path / "dist")
     body = get_json(client, "/api/history/series",
@@ -3548,17 +3569,6 @@ def _wait_until(predicate, timeout=8.0, message="condition"):
     pytest.fail(f"等待超时: {message}; last={last!r}")
 
 
-def _wait_phase(period, lo, hi, timeout=5.0):
-    """等到 UTC 对齐区间开始后 lo..hi 秒内，避免发布期间跨区间边界。"""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        phase = time.time() % period
-        if lo <= phase <= hi:
-            return phase
-        time.sleep(0.004)
-    pytest.fail(f"未能等到区间相位 [{lo}, {hi}] (period={period})")
-
-
 def _thread_names():
     return {t.name for t in threading.enumerate()}
 
@@ -3580,8 +3590,13 @@ def _new_history_threads(baseline):
 @contextmanager
 def running_history_app(tmp_path, monkeypatch, *, interval=2.0, flush=0.2,
                         mock=False, enabled=True, directory=None,
-                        config_error=None, extra_config=None):
-    """真实 ScopeApplication(mock=False) + 显式临时历史配置；ART/sender 一律断言失败。"""
+                        config_error=None, extra_config=None, clock=None):
+    """真实 ScopeApplication + 显式临时历史配置；ART/sender 一律断言失败。
+
+    注入受控时钟（``env.clock``）：记录器的区间边界与刷盘只由测试 ``advance()`` 推进，
+    起始墙钟对齐到 ``interval`` 边界，场景默认整段落在同一区间内，不再按真实 UTC
+    相位等待；记录线程仍按真实 5 ms 轮询消费队列。
+    """
     from scope.application import ScopeApplication
     from scope.history.config import HistoryConfig
     from scope.io.feedback_worker import FeedbackWorker
@@ -3606,15 +3621,23 @@ def running_history_app(tmp_path, monkeypatch, *, interval=2.0, flush=0.2,
     else:
         history_config = extra_config  # 直接传入映射/对象（配置边界用例）
     baseline_threads = set(_thread_names())
+    if isinstance(clock, FakeClock):
+        controlled = clock
+    else:
+        controlled = FakeClock(
+            math.floor(time.time() / interval) * interval if clock is None else clock,
+        )
     app = ScopeApplication(
         mock=mock, rpyc_enabled=False,
         diagnostic_path=str(tmp_path / "logs" / "hardware.jsonl"),
         history_config=history_config,
+        history_clock=controlled.mono, history_wall_clock=controlled.wall,
+        history_poll_interval_s=0.005,
     )
     app.start()
     try:
         yield SimpleNamespace(app=app, directory=history_directory, art=art,
-                              sender=sender, simulator=simulator,
+                              sender=sender, simulator=simulator, clock=controlled,
                               baseline_threads=baseline_threads)
     finally:
         app.stop()
@@ -3732,9 +3755,9 @@ def test_numeric_reference_real_recorder(tmp_path, monkeypatch):
             "sig": 1, "den": 1, "ratio_ab": 1}
         _settle()
 
-        _wait_phase(interval, 0.12, 0.28)
-        base_perf = time.perf_counter()
-        base_wall = time.time()
+        env.clock.advance(0.2)  # 相位 0.2s：给负偏移样本留出区间内余量
+        base_perf = env.clock.mono()
+        base_wall = env.clock.wall()
         boundary = math.floor(base_wall / interval) * interval
         assert base_wall - boundary < 0.4, "相位窗口不应逼近区间末尾"
         offsets = [-0.04, -0.03, -0.02, -0.01]
@@ -3767,7 +3790,7 @@ def test_numeric_reference_real_recorder(tmp_path, monkeypatch):
                     values={"sig": sig_v, "den": den_v, "ratio_ab": ratio_v},
                     acquired_at=acquired, revision=1, plateau_quality=quality,
                 )
-        publish_wall = time.time()
+        publish_wall = env.clock.wall()
 
         # 独立参考
         sig_values = [1.0, 2.0, 4.0]
@@ -3792,6 +3815,7 @@ def test_numeric_reference_real_recorder(tmp_path, monkeypatch):
 
         # 非阻塞实时：发布调用总耗时应远小于一个区间/写盘等待
         assert publish_wall - base_wall < 0.6, "帧发布被记录器阻塞"
+        env.clock.advance(interval)  # 越过区间结束边界，触发已结束区间提交
         # 等真实写线程提交已结束的区间（提交时刻晚于区间结束边界，而非仅定义/设备首批）。
         _wait_commit(
             app, timeout=6.0, message="首区间批次提交",
@@ -3894,9 +3918,9 @@ def test_nonfinite_samples_never_written(tmp_path, monkeypatch):
         publish_device(app, state="healthy", generation=1)
         set_specs(app, [MeasurementSpec(tag="nf", channel=0, feature="Mean")])
         _settle()
-        _wait_phase(interval, 0.12, 0.28)
-        base_perf = time.perf_counter()
-        base_wall = time.time()
+        env.clock.advance(0.2)  # 相位 0.2s：给负偏移样本留出区间内余量
+        base_perf = env.clock.mono()
+        base_wall = env.clock.wall()
         boundary = math.floor(base_wall / interval) * interval
         publish_fitted(app, seq=1, values={"nf": 1.0}, acquired_at=base_perf - 0.03, revision=1)
         publish_fitted(app, seq=2, values={"nf": float("nan")}, acquired_at=base_perf - 0.02,
@@ -3904,6 +3928,7 @@ def test_nonfinite_samples_never_written(tmp_path, monkeypatch):
         publish_fitted(app, seq=3, values={"nf": float("inf")}, acquired_at=base_perf - 0.01,
                        revision=1)
         publish_fitted(app, seq=4, values={"nf": 3.0}, acquired_at=base_perf, revision=1)
+        env.clock.advance(interval)  # 越过区间结束边界，触发已结束区间提交
         _wait_commit(
             app, timeout=6.0, message="含非有限样本的批次提交",
             predicate=lambda st: iso_to_epoch(st["last_commit_utc"]) >= boundary + interval - 0.01,

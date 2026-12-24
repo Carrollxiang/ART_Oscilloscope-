@@ -206,6 +206,9 @@ class ScopeApplication:
         restore_timeout_s: float = _RESTORE_DEFAULT_TIMEOUT_S,
         history_config: Any = None,
         history_config_error: str = "",
+        history_clock: Callable[[], float] | None = None,
+        history_wall_clock: Callable[[], float] | None = None,
+        history_poll_interval_s: float | None = None,
     ):
         self.instance_id: str = uuid.uuid4().hex
         self.mock: bool = bool(mock)
@@ -237,7 +240,19 @@ class ScopeApplication:
         self._history_recorder: Optional[HistoryRecorder] = None
         self._history_disabled_status: Optional[dict[str, Any]] = None
         self._history_start_error: str = ""
-        self._init_history_config(history_config, history_config_error)
+        # 记录器时钟/轮询注入（测试与嵌入调用方）：单调与墙钟必须同源成对提供，
+        # 只给一个会让记录器把两个来源相减，写出错误 UTC 或用 clock_jump 误切分段。
+        if (history_clock is None) != (history_wall_clock is None):
+            raise ValueError("history_clock 与 history_wall_clock 必须同时提供")
+        recorder_options: dict[str, Any] = {}
+        if history_clock is not None:
+            recorder_options["clock"] = history_clock
+            recorder_options["wall_clock"] = history_wall_clock
+        if history_poll_interval_s is not None:
+            recorder_options["poll_interval_s"] = history_poll_interval_s
+        self._init_history_config(
+            history_config, history_config_error, recorder_options,
+        )
 
         # 测量服务：构造时即订阅 frame.raw，由专用线程消费。
         self._processor = MeasurementProcessor(self.event_bus, specs=[])
@@ -345,8 +360,13 @@ class ScopeApplication:
 
     def _init_history_config(
         self, history_config: Any, history_config_error: str,
+        recorder_options: Mapping[str, Any] | None = None,
     ) -> None:
-        """解析显式历史配置并（仅启用时）构造记录器；任何失败只禁用+记日志。"""
+        """解析显式历史配置并（仅启用时）构造记录器；任何失败只禁用+记日志。
+
+        ``recorder_options`` 是调用方注入的时钟/轮询参数（默认空：用真实时钟），
+        只在构造记录器时透传，不改变配置语义与状态字段。
+        """
         error_text = str(history_config_error or "")
         if self.mock:
             # 模拟运行绝不构造记录器/建库；reason 明确为 mock（优先于配置错误）。
@@ -381,7 +401,9 @@ class ScopeApplication:
             return
         try:
             # 构造不启动线程/不建目录（订阅与线程在 start() 中建立）。
-            self._history_recorder = HistoryRecorder(self.event_bus, config)
+            self._history_recorder = HistoryRecorder(
+                self.event_bus, config, **dict(recorder_options or {}),
+            )
         except Exception as exc:
             logger.exception("历史记录器构造失败，历史记录已禁用")
             status = disabled_history_status(reason="start_failed", config=config)

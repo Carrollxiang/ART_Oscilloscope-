@@ -4,7 +4,7 @@ status: active
 scope: verification.regression-responsibilities
 authority: supporting
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-23"
+last_verified: "2026-12-24"
 applies_to: codex/vue Qt removal, web/runtime/feedback/restore and first-version history/read-only replay tests, offline evidence only
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
@@ -83,6 +83,27 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 ```
 
 运行器无范围参数时直接报错，不再默认执行完整套件。多个组/重复文件会去重；更细的范围使用 pytest 节点。`--e2e` 对应 e2e-web + e2e-art，不等于项目全量，也不应成为每次修改的默认步骤。运行器设置独立 pytest 临时目录、asyncio 调试、`RuntimeWarning` 升级为错误、artdaq 导入与非回环 socket 审计，并检查 `scope-device`、`art-acquire`、`art-reconnect`、`sim-trigger`、`measurement-processor`、`async-worker`、`feedback-rpyc`、`history-recorder`、`history-writer` 退出后不再存活。测试进程和夹具不得依赖 Qt。
+
+## 验证分级与最小充分范围
+
+`TEST_GROUPS` 提供「分类组 / 文件 / 节点」三级入口，本节按**改动性质**规定该用哪一级。目标是**最小充分范围**：能发现本次改动可能造成的故障即可，不追求跑得多。各级的近期耗时只在 [NOW](../current/NOW.md) 维护，不在本表复制第二份数字（2026-12-24 本机参照：单节点 1–2 s；9 个受影响节点 4.8 s；`tests/test_history_e2e.py` 文件级 15 s；`history` 组 32 s；`application` 组 4 s；`tooling` 组 0.3 s；纯文档校验 < 5 s）。
+
+| 级别 | 改动性质 | 验证范围 | 典型命令 |
+| --- | --- | --- | --- |
+| L0 文档 | 只改 Markdown/说明 | 文档治理校验 + `git diff --check` | `scripts/validate_doc_governance.ps1` |
+| L1 节点 | 单条用例、单个断言、单处提示文案或输入边界 | 该 pytest 节点 | `... tests/x.py::test_y` |
+| L2 文件 | 某测试文件内的共享夹具、辅助函数或多个用例 | 该文件；夹具影响面小于文件时按节点列举 | `... tests/x.py` |
+| L3 分类组 | 该分类内的生产实现（如 `scope/history/**`、`scope/io/feedback_*`） | 该 `--group` | `... --group history` |
+| L4 相邻边界 | 共享基础或跨模块（`EventBus`、`ScopeApplication`、Control 层、`scope/web.py` 边界、`DeviceManager`） | 主组 + 上表列出的相邻组/节点 | `... --group application tests/test_web.py::test_x` |
+| L5 全量 | 完成 L4 后仍有未覆盖的连接关系/时序风险 | `--full` + `--e2e`，须按「全量回归授权」取得用户授权 | `... --full` |
+
+选择规则：
+
+- **改测试代码本身不需要整组复跑**：受影响节点通过即达到本次验证目标；只有改动改变了共享夹具或共享辅助的行为时，才按影响面扩大范围。
+- **改共享夹具按影响面选，不按文件或分类选**：例如 `tests/test_history_e2e.py` 的 `running_history_app` 只被 9 个 app 层用例使用，改它时验证这 9 个节点（4.8 s）即可，不需要同组其余 177 个用例（整组 32 s）。运行器已支持节点列举，足以表达这种范围。
+- **改生产代码先按该分类，再补相邻边界**；只有该分类覆盖不到的连接关系才升到 L4/L5。
+- **不用级别高低代替判断**：既不用“整组绿了”掩盖受影响节点未验证，也不用低级别省掉真实风险；每次交付要能一句话讲清「改了什么 → 为什么选这一级」。
+- 前一轮的授权与级别不沿用：级别按本次改动重新判定。
 
 ## 全量回归授权
 

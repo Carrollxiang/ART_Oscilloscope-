@@ -288,6 +288,82 @@ def test_application_explicit_history_config_records_and_exposes_state(tmp_path,
 
 
 # ═══════════════════════════════════════════════════════════════════════
+# 1b. 记录器时钟注入：提交时间与归属月来自注入墙钟，不依赖真实时间
+# ═══════════════════════════════════════════════════════════════════════
+
+
+class _FakeClock:
+    """受控单调 + 墙钟；只由测试推进。"""
+
+    def __init__(self, start_wall):
+        self._lock = threading.Lock()
+        self._mono = 1000.0
+        self._wall = float(start_wall)
+
+    def mono(self):
+        with self._lock:
+            return self._mono
+
+    def wall(self):
+        with self._lock:
+            return self._wall
+
+    def advance(self, seconds):
+        with self._lock:
+            self._mono += float(seconds)
+            self._wall += float(seconds)
+
+
+def test_application_injected_history_clock_drives_commit_without_real_waiting(tmp_path):
+    """注入时钟：5 秒区间/1 秒刷盘由受控时钟推进触发，提交落在注入墙钟的月份与时刻。
+
+    真实时钟下本场景不可能在断言时限内成立（interval 5s、flush 1s，且墙钟远早于当前）。
+    """
+    start_wall = 1_700_000_000.0  # 2023-11-14T22:13:20Z
+    clock = _FakeClock(start_wall)
+    history = tmp_path / "history"
+    app = make_app(
+        tmp_path,
+        history_config=history_config_dict(
+            history, interval_seconds=5.0, flush_interval_seconds=1.0,
+        ),
+        history_clock=clock.mono, history_wall_clock=clock.wall,
+        history_poll_interval_s=0.005,
+    )
+    try:
+        app.start()
+        wait_until(
+            lambda: set(HISTORY_THREADS) <= live_thread_names(), timeout=8,
+            message="history-recorder/history-writer 启动",
+        )
+        publish_runtime_events(app)
+        # 只推进注入时钟：不睡满 5 秒区间，也不等真实 1 秒刷盘周期。
+        clock.advance(1.0)
+        committed = wait_for_first_commit(app, timeout=5.0)
+        stamp = committed["last_commit_utc"]
+        assert stamp.startswith("2023-11-14T22:13:2"), stamp
+        assert (history / "history-202311.db").is_file()
+        assert not (history / time.strftime(
+            "history-%Y%m.db", time.gmtime(time.time()),
+        )).exists()
+    finally:
+        app.stop()
+    wait_history_threads_exit(timeout=8.0)
+
+
+def test_application_history_clock_requires_matching_wall_clock(tmp_path):
+    """只注入单调时钟：构造期拒绝，不构造记录器（避免两个时钟来源相减出错误 UTC）。"""
+    history = tmp_path / "history"
+    with pytest.raises(ValueError, match="history_wall_clock"):
+        make_app(
+            tmp_path, history_config=history_config_dict(history),
+            history_clock=lambda: 1000.0,
+        )
+    assert not history.exists()
+    assert not (set(live_thread_names()) & set(HISTORY_THREADS))
+
+
+# ═══════════════════════════════════════════════════════════════════════
 # 2. history_config 变体：HistoryConfig 对象 / 完整文档 / 关闭 / 默认 / 非法
 # ═══════════════════════════════════════════════════════════════════════
 

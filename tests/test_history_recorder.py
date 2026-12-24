@@ -323,14 +323,19 @@ class TestHistoryConfig:
         assert DEFAULT_HISTORY_INTERVAL_SECONDS == 5.0
         assert DEFAULT_HISTORY_FLUSH_SECONDS == 600.0
 
-        config = HistoryConfig()
         expected_dir = default_history_directory()
+        before = (expected_dir.exists(), expected_dir.stat().st_mtime_ns
+                  if expected_dir.exists() else None)
+        config = HistoryConfig()
+        after = (expected_dir.exists(), expected_dir.stat().st_mtime_ns
+                 if expected_dir.exists() else None)
         assert config.enabled is True
         assert config.interval_seconds == 5.0
         assert config.flush_interval_seconds == 600.0
         assert config.directory == str(expected_dir.resolve())
-        assert not expected_dir.exists()  # 构造配置不创建目录
-
+        # 构造配置不创建/不改动目录：比较构造前后状态即可；现场机器可能已有历史库，
+        # 不能把“默认目录不存在”当成不变量（那取决于用户是否运行过产品）。
+        assert after == before
         project_default = json.loads(
             (Path(__file__).resolve().parents[1] / "config" / "default_config.json").read_text(
                 encoding="utf-8",
