@@ -283,10 +283,6 @@ export interface ConfigResponse {
   config: JsonObject;
 }
 
-export interface PutConfigPayload {
-  config: JsonObject;
-}
-
 /* ── 写请求响应（已知业务拒绝也走 HTTP 200） ─────────────── */
 
 export interface DeviceApplyResponse {

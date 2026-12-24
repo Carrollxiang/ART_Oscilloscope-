@@ -13,10 +13,10 @@
  *
  * 隔离保证：
  *   - 后端以 `--mock --no-rpyc` 启动，只绑定 127.0.0.1 的随机空闲端口；
- *   - 使用系统临时目录作为 USERPROFILE/HOME 与 cwd：
- *       * 用户配置写入 <temp>/home/.digital_scope/config.json；
+ *   - 使用系统临时目录作为 USERPROFILE/HOME、cwd 与 SCOPE_CONFIG_DIR：
+ *       * 默认用户配置写入 <temp>/config/config.json（仓库默认是 <repo>/config/config.json）；
  *       * 硬件 journal 写入 <temp>/work/logs/hardware.jsonl；
- *       * 不读写真实用户 ~/.digital_scope、仓库 logs/ 或项目默认配置；
+ *       * 不读写仓库 config/config.json、仓库 logs/、真实用户 ~/.digital_scope 或项目默认配置；
  *   - 不连接真实 ART / 不发真实输出；结束后只终止本脚本启动的后端进程。
  *
  * 第二阶段覆盖：
@@ -82,8 +82,10 @@ const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scope-vue-smoke-'));
 const homeDir = path.join(rootDir, 'home');
 const workDir = path.join(rootDir, 'work');
 const shotDir = path.join(rootDir, 'screenshots');
-for (const dir of [homeDir, workDir, shotDir]) fs.mkdirSync(dir, { recursive: true });
-const configPath = path.join(homeDir, '.digital_scope', 'config.json');
+// 默认用户配置目录已改为仓库 config/：用 SCOPE_CONFIG_DIR 把它隔离到临时目录。
+const configDir = path.join(rootDir, 'config');
+for (const dir of [homeDir, workDir, shotDir, configDir]) fs.mkdirSync(dir, { recursive: true });
+const configPath = path.join(configDir, 'config.json');
 
 const port = await findFreePort();
 const base = `http://127.0.0.1:${port}`;
@@ -109,6 +111,7 @@ function spawnServer() {
         ...process.env,
         USERPROFILE: homeDir,
         HOME: homeDir,
+        SCOPE_CONFIG_DIR: configDir,
         PYTHONPATH: repoRoot,
         PYTHONUTF8: '1',
         PYTHONIOENCODING: 'utf-8',
@@ -126,6 +129,15 @@ function spawnServer() {
   proc.stdout.on('data', append);
   proc.stderr.on('data', append);
   return proc;
+}
+
+/** 键顺序无关的 JSON 文本：用于比较经过后端规范化、键顺序可能不同的对象。 */
+function canonicalText(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalText).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalText(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
 }
 
 async function fetchState() {
@@ -280,7 +292,11 @@ async function main() {
   check(initialFeedback.workers[0]?.status === 'paused' && String(initialFeedback.workers[0]?.stop_reason || '').length > 0, 'w0 为 paused 且有核心原因', initialFeedback.workers?.[0]);
   check(initialState.feedback.workers[0]?.chain_type === 'ad9910', 'w0 链路为真实目标 ad9910（保持暂停）');
   check(initialState.latest_fitted === null, '启动恢复不依赖新帧（尚无 latest_fitted）');
-  check(workDir.startsWith(os.tmpdir()) && homeDir.startsWith(os.tmpdir()), '（隔离）HOME 与工作目录均位于系统临时目录');
+  check(
+    workDir.startsWith(os.tmpdir()) && homeDir.startsWith(os.tmpdir())
+      && configDir.startsWith(os.tmpdir()) && configPath.startsWith(configDir),
+    '（隔离）HOME、工作目录与默认配置目录均位于系统临时目录',
+  );
   const initialInstanceId = initialState.instance_id;
 
   browser = await chromium.launch({
@@ -944,7 +960,7 @@ async function main() {
   const latestWs = new URL(wsUrls.at(-1));
   check(latestWs.pathname === '/api/stream', 'WS 使用同源 /api/stream', latestWs.pathname);
   check(latestWs.searchParams.get('channels') === '0,1,2,4', 'WS channels 查询参数随选择更新');
-  check(latestWs.searchParams.get('points') === '1000' && latestWs.searchParams.get('hz') === '10', 'WS 携带 points=1000&hz=10');
+  check(latestWs.searchParams.get('points') === '12000' && latestWs.searchParams.get('hz') === '10', 'WS 携带 points=12000（每路 3000 点 × 4 路）&hz=10');
   check((await page.getByTestId('channel-toggle-3').isChecked()) === false, 'CH4 已取消选择');
   check((await page.getByTestId('channel-toggle-4').isChecked()) === true, 'CH5 已选择');
   check(await page.getByTestId('channel-toggle-5').isDisabled(), '已选 4 路后未选通道禁用（上限 4）');
@@ -2148,20 +2164,63 @@ async function main() {
   check((await page.getByTestId('feedback-worker-w0').getAttribute('data-status')) === 'paused', '自动收起回执不改变任务实时状态');
   await screenshot('07d-feedback-crud-done.png');
 
-  /* ── 4. 配置保存/回读/保留语义（含未知字段与显式 feedback_workers=[]） ── */
-  section('4. 配置草稿保存 / 回读 / 未知字段 / 显式 feedback_workers=[] 语义');
-  check(!fs.existsSync(configPath), '保存前临时 HOME 下没有用户配置文件（GET 不写文件）');
+  /* ── 4. 配置“另存为…”（浏览器保存对话框）/ 回读 / 保留语义（含未知字段与显式 feedback_workers=[]） ── */
+  section('4. 配置“另存为…” / 回读 / 未知字段 / 显式 feedback_workers=[] 语义');
+  check(!fs.existsSync(configPath), '另存为前临时配置目录下没有用户配置文件（GET 不写文件）');
+  // 注入“另存为”对话框替身：真实 showSaveFilePicker 需用户手势与原生窗口，改为记录写入内容。
+  await page.evaluate(() => {
+    window.__scopeSave = { calls: 0, name: null, suggestedName: null, text: null };
+    window.showSaveFilePicker = async (options) => {
+      window.__scopeSave.calls += 1;
+      window.__scopeSave.suggestedName = options?.suggestedName ?? null;
+      const name = window.__scopeSave.name ?? window.__scopeSave.suggestedName ?? 'config.json';
+      window.__scopeSave.name = name;
+      return {
+        name,
+        async createWritable() {
+          return {
+            async write(data) { window.__scopeSave.text = String(data); },
+            async close() {},
+          };
+        },
+      };
+    };
+  });
+  // 改运行中 w0 的 device_id（文件原值是 2113），验证另存为的 feedback_workers 取自当前运行任务。
+  const feedbackBeforeSave = await (await fetch(`${base}/api/feedback`)).json();
+  const w0BeforeSave = feedbackBeforeSave.workers.find((worker) => worker.worker_id === 'w0');
+  const w0Retarget = await page.evaluate(async ({ revision, target }) => {
+    const raw = document.cookie.split(';').map((part) => part.trim())
+      .find((part) => part.startsWith('scope_session='));
+    const token = raw ? decodeURIComponent(raw.slice('scope_session='.length)) : '';
+    const response = await fetch('/api/feedback/workers/w0/target', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'X-Scope-Token': token },
+      body: JSON.stringify({ expected_pid_revision: revision, target }),
+    });
+    const body = await response.json();
+    return { status: response.status, ok: body.ok === true };
+  }, { revision: w0BeforeSave.pid_revision, target: { ...w0BeforeSave.target, device_id: 2114 } });
+  check(w0Retarget.status === 200 && w0Retarget.ok === true, '运行中 w0 的 device_id 改为 2114（文件原值 2113）', w0Retarget);
+  await sleep(700);
   const writesBeforeSave = writeCount();
   await openTool('config');
   await page.getByTestId('config-save').click();
   await waitPhase('config-status', 'saved', 15000);
   const savedText = await page.getByTestId('config-status').innerText();
-  check(savedText.includes('草稿已保存') && savedText.includes('未应用'), '保存成功提示草稿已保存且明确未应用', savedText);
-  check(savedText.includes('未应用到设备、测量或反馈') || savedText.includes('未应用'), '保存提示不宣称已生效', savedText);
-  check((await page.getByTestId('config-source').getAttribute('data-source')) === 'user', '保存后配置来源显示 user');
-  check(fs.existsSync(configPath), '用户配置写入临时 HOME（未触碰真实 ~/.digital_scope）');
+  check(savedText.includes('已另存为') && savedText.includes('未应用到设备、测量或反馈'), '另存为回执只导出草稿且明确未应用', savedText);
+  check(savedText.includes('未改写服务默认用户配置'), '另存为回执说明未写服务默认用户配置', savedText);
+  const saveResult = await page.evaluate(() => window.__scopeSave);
+  check(saveResult.calls === 1 && /^config-\d{8}-\d{6}\.json$/.test(saveResult.suggestedName || ''), '另存为只打开一次对话框并给出时间戳默认文件名', saveResult.suggestedName);
+  check(saveResult.name === saveResult.suggestedName, '另存为写入对话框确认的文件名', saveResult.name);
+  check(fs.existsSync(configPath) === false, '另存为不创建服务默认用户配置（临时配置目录下仍无 config.json）');
+  check(writeRequestsTo('PUT', '/api/config').length === 0, '另存为不再发送 PUT /api/config');
+  const savePaths = writes().slice(writesBeforeSave).map((r) => `${r.method} ${pathOf(r.url)}`);
+  check(JSON.stringify(savePaths) === JSON.stringify(['POST /api/config/load']), '另存为只发送一次文档校验请求（不写盘、不应用）', savePaths);
+  check((await page.getByTestId('config-source').getAttribute('data-source')) !== 'user', '另存为不把配置来源改成 user（未写默认用户配置）');
   const projectDefault = JSON.parse(fs.readFileSync(path.join(repoRoot, 'config', 'default_config.json'), 'utf8'));
-  const saved = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  const saved = JSON.parse(saveResult.text);
   check(JSON.stringify(saved.channels) === JSON.stringify(projectDefault.channels), '配置 channels 原样保留');
   check(
     JSON.stringify(Object.keys(saved.device).sort()) === JSON.stringify(['config', 'duration', 'params'])
@@ -2175,7 +2234,7 @@ async function main() {
       && saved.device.config.vertical_ranges.length === 16 && saved.device.config.channel_min_vals.length === 16 && saved.device.config.channel_max_vals.length === 16,
     '原 vertical_ranges 保留并按 16 通道补齐 min/max',
   );
-  check(JSON.stringify(saved.feedback_workers) === JSON.stringify(projectDefault.feedback_workers), 'feedback_workers 原样保留（1 个任务，草稿未改写）');
+  check(Array.isArray(saved.feedback_workers) && saved.feedback_workers.length === 1 && saved.feedback_workers[0].worker_id === 'w0', '另存文件包含当前运行任务 w0（不沿用文件里的旧列表）', saved.feedback_workers);
   check(Array.isArray(saved.measurements) && saved.measurements.length === 1, 'measurements 草稿写回 1 条');
   const savedRow = saved.measurements[0];
   check(
@@ -2183,14 +2242,39 @@ async function main() {
       && savedRow.feature === 'Mean' && savedRow.start_ms === 10 && savedRow.end_ms === 40 && savedRow.semantic === '整帧均值',
     '测量草稿写回保留 name/channel_name/semantic 与字段', savedRow,
   );
-  const configPutBody = JSON.parse(writeRequestsTo('PUT', '/api/config').at(-1).postData);
-  check(JSON.stringify(Object.keys(configPutBody)) === JSON.stringify(['config']), 'PUT /api/config 请求体仅 {config}');
-  check(JSON.stringify(configPutBody.config.feedback_workers) === JSON.stringify(projectDefault.feedback_workers), '保存请求保留未编辑 feedback_workers');
-  check(writeCount() === writesBeforeSave + 1, '保存仅发送一次 PUT /api/config');
+  const feedbackAfterSave = await (await fetch(`${base}/api/feedback`)).json();
+  const runtimeW0 = feedbackAfterSave.workers.find((worker) => worker.worker_id === 'w0');
+  const savedW0 = saved.feedback_workers.find((worker) => worker.worker_id === 'w0');
+  check(
+    saved.feedback_workers.length === feedbackAfterSave.workers.length && runtimeW0 !== undefined,
+    '另存文件 feedback_workers 数量与当前运行任务一致',
+    { file: saved.feedback_workers.length, runtime: feedbackAfterSave.workers.length },
+  );
+  check(
+    savedW0 !== undefined && savedW0.target !== null && savedW0.target.device_id === 2114,
+    '另存文件写入面板修改后的 worker device_id=2114（不是文件原值 2113）',
+    savedW0 ? savedW0.target : null,
+  );
+  check(
+    JSON.stringify(Object.keys(savedW0).sort()) === JSON.stringify(['measurement_key', 'pid_config', 'target', 'worker_id']),
+    '另存文件 feedback_workers 只含配置态字段 4 项（不含 status/pid_revision）',
+    Object.keys(savedW0),
+  );
+  check(
+    canonicalText(savedW0.pid_config) === canonicalText(runtimeW0.pid_config)
+      && canonicalText(savedW0.target) === canonicalText(runtimeW0.target)
+      && savedW0.measurement_key === runtimeW0.measurement_key,
+    '另存文件 worker 的 pid_config/target/measurement_key 与运行任务一致',
+    { file: savedW0, runtime: runtimeW0 },
+  );
   const stateAfterSave = await fetchState();
-  check(stateAfterSave.device.generation === deviceGeneration2 && stateAfterSave.device.config_revision === cfgRevBeforeReapply + 1, '保存草稿不应用设备（代次/配置版本不变）');
-  check(stateAfterSave.measurement.revision === 7 && stateAfterSave.measurement.specs[0].tag === 'smoke_mean2', '保存草稿不改变已生效测量');
-  check(stateAfterSave.feedback.total_count === 1 && stateAfterSave.feedback.running_count === 0 && stateAfterSave.feedback.workers[0].worker_id === 'w0', '保存草稿不改变实时反馈任务（仍 w0 paused）');
+  check(stateAfterSave.device.generation === deviceGeneration2 && stateAfterSave.device.config_revision === cfgRevBeforeReapply + 1, '另存为不应用设备（代次/配置版本不变）');
+  check(stateAfterSave.measurement.revision === 7 && stateAfterSave.measurement.specs[0].tag === 'smoke_mean2', '另存为不改变已生效测量');
+  check(stateAfterSave.feedback.total_count === 1 && stateAfterSave.feedback.running_count === 0 && stateAfterSave.feedback.workers[0].worker_id === 'w0', '另存为不改变实时反馈任务（仍 w0 paused）');
+
+  // 另存为不写服务默认用户配置：把导出文件显式放到用户配置位置，模拟现场使用导出的配置文件。
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  fs.writeFileSync(configPath, saveResult.text, 'utf8');
 
   // 重新读取：只回填草稿，不应用、不写。
   const revisionBeforeReload = await page.getByTestId('active-measurement-revision').innerText();
@@ -2225,23 +2309,136 @@ async function main() {
   );
   check((await page.getByTestId('config-source').getAttribute('data-source')) === 'user', '回读仍为 user 来源');
   const feedbackText = await page.getByTestId('config-feedback-workers').innerText();
-  check(feedbackText.includes('显式 []') && feedbackText.includes('原样保留为空'), '回读显示 feedback_workers 显式 [] 原样保留', feedbackText);
+  check(feedbackText.includes('显式 []') && feedbackText.includes('另存为时改用当前运行任务'), '回读显示文件为显式 []，并说明另存为改用当前运行任务', feedbackText);
   check((await page.getByTestId('config-restore-target-summary').innerText()).includes('显式 []'), '显式恢复目标摘要显示 feedback_workers 显式 []');
   check((await page.getByTestId('config-extra-keys').innerText()).includes('x_unknown_top'), '未知顶层字段 x_unknown_top 被识别');
   check((await page.getByTestId('config-top-keys-list').innerText()).includes('x_unknown_top'), '配置列表包含未知顶层键');
   check((await page.getByTestId('measurement-tag-0').inputValue()) === 'smoke_mean2', '外部修改后的用户配置仍能回填测量草稿');
   check((await page.getByTestId('feedback-worker-w0').getAttribute('data-status')) === 'paused', '重新读取配置草稿不清除/不恢复实时反馈任务');
   const writesBeforeResave = writeCount();
+  await page.evaluate(() => {
+    window.__scopeSave.calls = 0;
+    window.__scopeSave.name = 'resaved-config.json';
+    window.__scopeSave.text = null;
+  });
   await page.getByTestId('config-save').click();
   await waitPhase('config-status', 'saved', 15000);
-  check(writeCount() === writesBeforeResave + 1, '再次保存仅发送一次 PUT /api/config');
-  const saved2 = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  const resaveResult = await page.evaluate(() => window.__scopeSave);
+  check(resaveResult.calls === 1 && resaveResult.name === 'resaved-config.json', '再次另存为使用对话框确认的文件名', resaveResult.name);
+  const resavePaths = writes().slice(writesBeforeResave).map((r) => `${r.method} ${pathOf(r.url)}`);
+  check(JSON.stringify(resavePaths) === JSON.stringify(['POST /api/config/load']), '再次另存为只发校验请求，不写服务默认用户配置', resavePaths);
+  const saved2 = JSON.parse(resaveResult.text);
   check(JSON.stringify(saved2.x_unknown_top) === JSON.stringify(saved.x_unknown_top), '未知顶层字段原样保留');
   check(saved2.device.params.x_note === 'keep-param' && saved2.device.config.x_extra_cfg === 42, 'device.params/config 未知字段原样保留');
   check(saved2.measurements[0].x_row_note === 'row-keep' && saved2.measurements[0].channel_name === 'CH2', 'measurement 行未知字段与显示字段同时保留');
-  check(Array.isArray(saved2.feedback_workers) && saved2.feedback_workers.length === 0, '显式 [] 保存后仍为空列表（未恢复默认任务）');
+  check(
+    Array.isArray(saved2.feedback_workers) && saved2.feedback_workers.some((worker) => worker.worker_id === 'w0' && worker.target && worker.target.device_id === 2114),
+    '另存为忽略文件里的显式 []，仍导出当前运行任务（w0 device_id=2114）',
+    saved2.feedback_workers,
+  );
   const savedConfigAfterResave = JSON.parse(JSON.stringify(saved2));
   await screenshot('08-config-saved.png');
+
+  // 取消另存为：只给回执，不写入任何内容、不改默认用户配置。
+  await page.evaluate(() => {
+    window.__scopeSave.calls = 0;
+    window.__scopeSave.text = null;
+    window.__scopeSave.real = window.showSaveFilePicker;
+    window.showSaveFilePicker = async () => {
+      window.__scopeSave.calls += 1;
+      throw new DOMException('用户取消', 'AbortError');
+    };
+  });
+  await page.getByTestId('config-save').click();
+  await waitPhase('config-status', 'canceled', 15000);
+  const cancelText = await page.getByTestId('config-status').innerText();
+  check(cancelText.includes('已取消另存为') && cancelText.includes('未写入任何文件'), '取消另存为只给回执且不写文件', cancelText);
+  check((await page.evaluate(() => window.__scopeSave.text)) === null, '取消另存为不向任何文件写入内容');
+  check(writeRequestsTo('PUT', '/api/config').length === 0, '取消另存为同样不发 PUT /api/config');
+  await page.evaluate(() => { window.showSaveFilePicker = window.__scopeSave.real; });
+  // 启动恢复验证需要默认用户配置存在：另存为现在导出当前运行任务，显式 [] 的启动恢复语义
+  // 用外部修改后的配置（feedback_workers=[]，含未知字段）落位。
+  fs.writeFileSync(configPath, JSON.stringify(saved, null, 2), 'utf8');
+
+  // 从本机 JSON 文件加载并自动应用：校验 → 回填草稿 → 设备 apply → 测量/反馈 restore。
+  const importDoc = JSON.parse(JSON.stringify(savedConfigAfterResave));
+  delete importDoc.x_unknown_top;
+  delete importDoc.device.params.x_note;
+  delete importDoc.device.config.x_extra_cfg;
+  delete importDoc.measurements[0].x_row_note;
+  importDoc.measurements[0].semantic = '导入整帧均值';
+  importDoc.feedback_workers = JSON.parse(JSON.stringify(projectDefault.feedback_workers));
+  const importPath = path.join(rootDir, 'import-config.json');
+  fs.writeFileSync(importPath, JSON.stringify(importDoc, null, 2), 'utf8');
+  const userBytesBeforeImport = fs.readFileSync(configPath);
+  const writesBeforeImport = writeCount();
+  const stateBeforeImport = await fetchState();
+  await page.getByTestId('config-import-file').setInputFiles(importPath);
+  await waitPhase('config-import-status', 'applied', 60000);
+  const importText = await page.getByTestId('config-import-status').innerText();
+  check(importText.includes('已应用') && importText.includes('人工放行'), '导入完成提示已应用且真实反馈目标需人工放行', importText);
+  check((await page.getByTestId('config-import-file-name').innerText()).includes('import-config.json'), '导入回执显示文件名');
+  check((await page.getByTestId('config-source').getAttribute('data-source')) === 'file', '导入后配置来源显示本地文件（未保存）');
+  check(fs.readFileSync(configPath).equals(userBytesBeforeImport), '导入不写入用户配置文件（草稿不自动保存）');
+  const importPaths = writes().slice(writesBeforeImport).map((r) => `${r.method} ${pathOf(r.url)}`);
+  check(
+    JSON.stringify(importPaths) === JSON.stringify([
+      'POST /api/config/load', 'POST /api/device/apply', 'POST /api/config/restore',
+    ]),
+    '导入自动应用顺序：校验 → 设备 → 测量与反馈，各一次',
+    importPaths,
+  );
+  const stateAfterImport = await fetchState();
+  check(stateAfterImport.device.generation > stateBeforeImport.device.generation, '导入后设备已应用（代次推进）', {
+    before: stateBeforeImport.device.generation, after: stateAfterImport.device.generation,
+  });
+  check(stateAfterImport.device.state === 'simulating', '导入后设备进入模拟采集（mock 下无真实 ART）', stateAfterImport.device.state);
+  check(
+    stateAfterImport.measurement.revision > stateBeforeImport.measurement.revision
+      && stateAfterImport.measurement.specs[0].tag === 'smoke_mean2'
+      && stateAfterImport.measurement.specs[0].semantic === '导入整帧均值',
+    '导入后测量快照按文件提交并推进版本',
+    { revision: stateAfterImport.measurement.revision, spec: stateAfterImport.measurement.specs[0] },
+  );
+  check(
+    stateAfterImport.feedback.total_count === 1 && stateAfterImport.feedback.running_count === 0
+      && stateAfterImport.feedback.workers[0].worker_id === 'w0',
+    '导入后按文件恢复 1 个反馈任务且保持暂停（无输出）',
+    { total: stateAfterImport.feedback.total_count, running: stateAfterImport.feedback.running_count },
+  );
+  await screenshot('08b-config-imported.png');
+
+  // 文件缺少 device 段：草稿退化为内置默认设备，不得自动 apply 到真实 ART 或清空生效测量。
+  const missingDeviceDoc = JSON.parse(JSON.stringify(importDoc));
+  delete missingDeviceDoc.device;
+  const missingDevicePath = path.join(rootDir, 'import-missing-device.json');
+  fs.writeFileSync(missingDevicePath, JSON.stringify(missingDeviceDoc, null, 2), 'utf8');
+  const writesBeforeMissing = writeCount();
+  const stateBeforeMissing = await fetchState();
+  await page.getByTestId('config-import-file').setInputFiles(missingDevicePath);
+  await waitPhase('config-import-status', 'failed', 20000);
+  const missingDeviceText = await page.getByTestId('config-import-status').innerText();
+  check(
+    missingDeviceText.includes('缺少 device 段') && missingDeviceText.includes('未自动应用'),
+    '缺 device 段的文件只回填草稿并停止自动应用',
+    missingDeviceText,
+  );
+  check(
+    writeCount() === writesBeforeMissing + 1,
+    '缺 device 段的文件只发送一次校验请求（无 apply/restore）',
+    writeCount() - writesBeforeMissing,
+  );
+  check(
+    (await page.getByTestId('config-source').getAttribute('data-source')) === 'file',
+    '缺 device 段的文件仍标记来源为本地文件（未保存）',
+  );
+  const stateAfterMissing = await fetchState();
+  check(
+    stateAfterMissing.device.generation === stateBeforeMissing.device.generation
+      && stateAfterMissing.measurement.revision === stateBeforeMissing.measurement.revision,
+    '缺 device 段的文件不推进设备代次/测量版本',
+    { device: stateAfterMissing.device.generation, revision: stateAfterMissing.measurement.revision },
+  );
 
   /* ── 5. 重启新实例：启动自动恢复 → 显式 restore（[] / 有效批次 / partial / unknown / cancelled）→ 显式 apply ── */
   section('5. 停止 → 新实例启动恢复（不应用 device）→ 数据/恢复状态回读 → 显式 restore → 显式 apply');

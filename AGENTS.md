@@ -7,7 +7,7 @@ Rules for AI agents working in this repository.
 - 动手前在仓库根目录核对 `git branch --show-current`、`git rev-parse HEAD`、`git status --short`，保留已有修改和未跟踪文件。仅讨论、盘点或审查时保持只读；用户要求更新文档时只修改所需文档。
 - Agent 验证默认离线。未经本次任务明确授权，不连接 ART、启动真实设备服务、触发实物采集或改变 DAC/RF 等输出。分支名、测试标记、脚本存在及历史授权不构成当前实机授权；现有产品默认启动行为与 Agent 的验证授权分别处理。
 - 运行前核对入口、导入链与夹具副作用；优先使用项目离线运行器隔离真实 artdaq 和非回环连接，无法排除设备访问时只做静态检查或用受控替身。
-- 测试使用独立临时目录、回环地址及动态端口；不得覆盖用户 `~/.digital_scope` 配置、项目默认配置、现场 logs 或已有验收证据。只有明确测试持久化时才写入注入的临时路径。
+- 测试使用独立临时目录、回环地址及动态端口；不得覆盖现场用户配置（默认 `<repo>/config/config.json`，可用 `SCOPE_CONFIG_DIR` 让测试/smoke 隔离到临时目录）、项目默认配置 `config/default_config.json`、现场 logs 或已有验收证据。只有明确测试持久化时才写入注入的临时路径。
 - 只停止本次任务启动且已核实身份的进程，不按进程名批量结束。设备关闭失败或资源释放未确认时，不得因进程退出/重启就判定设备空闲。
 
 ## 工程原则
@@ -130,9 +130,10 @@ Current required topics:
 
 - Device runtime configuration is `scope.hardware.DeviceConfig`.
 - JSON persistence must explicitly serialize/deserialize dataclasses.
+- 默认配置目录是仓库 `config/`（与 `scope/` 同级）：用户草稿 `config/config.json`、备份 `config/config.json.bak`、项目默认 `config/default_config.json`；`SCOPE_CONFIG_DIR` 可覆盖用户配置目录（测试/浏览器回归/演示隔离用），项目默认路径不受它影响。
 - `SettingsStore` reads legacy `channels/device/measurements/feedback_workers` documents and writes drafts atomically (temporary file + replace, old file kept as `.bak`). User file wins over project default; a missing `feedback_workers` key falls back to project default, explicit `[]` is preserved; unknown fields are kept. Reading never creates files or applies hardware/feedback.
 - Saving a config draft is independent from applying it. Applying device changes must still go through `scope.hardware.DeviceConfig` and publish `config.change` via ConfigControl; measurement changes go through MeasurementControl. Do not infer applied state from a saved draft or read the draft to apply silently.
-- Configuration restore (启动或 `POST /api/config/restore`) is an explicit action owned by `ScopeApplication`: `ScopeApplication(restore_config_on_start=False)` 默认不读取真实 `~/.digital_scope`、不自动恢复；`scope.main` 默认 `restore_config_on_start=True` 并与 Web 共用同一 `SettingsStore`。它只恢复 `measurements` 与 `feedback_workers`，不应用 `device`、不写文件；`feedback_workers` 缺失时不提交批次、显式 `[]` 清空任务，真实目标保持暂停。恢复进行中不得把未终态当作完成，也不得把恢复成功当作设备已应用或输出已放行。
+- Configuration restore (启动或 `POST /api/config/restore`) is an explicit action owned by `ScopeApplication`: `ScopeApplication(restore_config_on_start=False)` 默认不读取真实用户配置（默认 `<repo>/config/config.json`）、不自动恢复；`scope.main` 默认 `restore_config_on_start=True` 并与 Web 共用同一 `SettingsStore`。它只恢复 `measurements` 与 `feedback_workers`，不应用 `device`、不写文件；`feedback_workers` 缺失时不提交批次、显式 `[]` 清空任务，真实目标保持暂停。恢复进行中不得把未终态当作完成，也不得把恢复成功当作设备已应用或输出已放行。
 
 ## Testing Rules
 

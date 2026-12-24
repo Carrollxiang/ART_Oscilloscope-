@@ -19,11 +19,11 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 1. 构建前端并启动服务（见下文“启动与停止”）。默认只监听回环，浏览器打开 `http://127.0.0.1:8000/`。**普通启动后设备为 `stopped`，不会自动应用 `device` 配置、打开 ART/模拟器或放行真实输出**。`start_mock.bat` 使用下文的独立 30 路演示，自动启动模拟采集。产品入口 `scope.main` 默认会启动恢复已读取配置中的 `measurements` 与 `feedback_workers`（不打开设备、不等待帧；带真实目标的反馈任务保持暂停，无目标任务在模拟采集下可运行）。页面先只读读取 `/api/state`、`/api/config`、`/api/feedback` 并显示 `state.restore`；不发送写请求。`ScopeApplication(restore_config_on_start=False)` 默认不恢复，由测试/嵌入调用方显式开启。
 2. 在设备表单查看/编辑设备参数（设备名、AI 通道、采样率、每帧点数、连续/有限模式等）。三个写操作语义不同：**应用配置到设备**（`POST /api/device/apply`；只有 `ok:true` 且 `outcome=applied` 表示请求的配置启动成功，进入 `simulating` 或 ART `healthy`）；**测试硬件通讯**（`POST /api/device/test`，使用当前草稿提交 action=test；只有 `ok:true` 且 `outcome=test_passed` 表示测试通过，不提交配置、不改变设备代次/`config_revision`；`--mock` 返回 `mock`、ok=false，不伪报通过）；**重试连接**（`POST /api/device/retry`，body `{}`；核心只用最后已生效配置，不读取页面草稿；仅故障/可恢复上下文接收，`--mock` 返回 `mock`，非故障上下文 `invalid`；不是暂停/继续）。三者等待回执时显示请求编号；超时/断网返回结果未知，页面重读状态，不自动重试。
 3. 故障时页面显示非模态故障区域（`incident_id`、message、日志提示、人工重试/测试入口）；同一 `incident_id` 不重复提示或刷屏，新故障可再次提示，状态刷新/新帧不会消除故障。`device.state`/`message`/`requires_attention` 是权威依据，不以“没有波形”推断健康或故障。
-4. 波形由同源 WebSocket `/api/stream` 显示。选择 0–3 个可见通道（最多 4 路、约 2,000 点、最高 10 Hz）；页面按设备代次/测量版本过滤旧数据。标量测量在画布显示半透明窗口/边界/题注，与测量行使用同一固定通道色；点击行或标注选择 tag，选中不改变缩放，定位按钮/双击另行缩放；“窗口锁定”默认开启，选中草稿标量行后解锁才可拖动边界/整体或改起止数字，松开/编辑结束只提交一次完整有效快照；支持滚轮缩放、拖拽平移与恢复默认视野。隐藏通道在选中时临时显示。
+4. 波形由同源 WebSocket `/api/stream` 显示。选择 0–3 个可见通道（最多 4 路、每路约 3,000 显示点、最高 10 Hz）；页面按设备代次/测量版本过滤旧数据。标量测量在画布显示半透明窗口/边界/题注，与测量行使用同一固定通道色；点击行或标注选择 tag，选中不改变缩放，定位按钮/双击另行缩放；“窗口锁定”默认开启，选中草稿标量行后解锁才可拖动边界/整体或改起止数字，松开/编辑结束只提交一次完整有效快照；支持滚轮缩放、拖拽平移与恢复默认视野。隐藏通道在选中时临时显示。
 5. 测量列表显示已生效规格与当前读数；页面可新增/编辑/删除/清空 Vpp、Vmax、Vmin、Mean 与 Ratio，并提交完整 11 字段 `MeasurementSpec` 快照（`PUT /api/measurements` → 真实 MeasurementControl/MeasurementConfigWorker/MeasurementProcessor）。Ratio 只能引用本快照内可用标量 tag，不能自引用或相同源；Mean 可启用平台检查（`plateau_check`、`plateau_abs_v`、界面按百分比输入并提交比例的 `plateau_rel`）。只有 `applied` 才更新生效状态；旧读数/旧 revision 清理并等待新版本；未生效草稿不伪装成已生效；空列表清空全部测量。
 6. 平台告警：当前配对快照 `plateau_quality.exceeded` 时显示非模态告警列表（均值/Vpp/limit/窗口/tag），同 tag 30 秒内不重复提示，提示“反馈继续运行，请核对窗口位置”；只针对当前设备代次+测量 revision，旧快照不提醒；不暂停 worker、不清除有效测量值。趋势图在浏览器内按帧累积当前有效读数（每 tag 环形缓冲约 3,600 点，绘制抽取至 ≤600 点），支持图例显隐、缩放/平移/恢复视野；设备换代清空，测量 revision 变化保留未改定义 tag、清理被移除/改定义 tag；趋势只显示、不回写、不持久化。
 7. 反馈面板展示 `state.feedback` 实时状态（running/paused/idle、读数/误差、frames/跳过/合并、stop_reason、sender_error、pid_revision、目标/链路；`known:false` 不伪装空闲）与 `GET /api/feedback` 完整编辑数据。可新增（选择当前 active 测量 tag、自动生成未占用 `wN`，链路 none/AD9910/RTMQ/DAC 完整字段与默认值）、编辑 PID/目标（`expected_pid_revision`；PID 成功并刷新后才提交目标；旧版本/冲突拒绝）、暂停、人工确认恢复、移除（确认交互）。`resume` 只是人工放行请求，回执不授予许可，是否运行以 `state.feedback` 与核心原因（健康/时效/测量版本/输出许可）为准；目标更新后 worker 暂停等待人工恢复；真实目标恢复后不自动放行。
-8. 配置保存只写用户草稿（`PUT /api/config` → `SettingsStore`），不应用设备/测量/反馈；回读 `GET /api/config` 可查看保存内容。显式“应用当前草稿的测量与反馈”调用 `POST /api/config/restore {config, restore_feedback:true}`，发送当前完整草稿文档（含当前测量草稿与 `feedback_workers` 原样语义），**不应用 device、不写文件**：后端先提交完整测量快照，只有 applied 且取得实际 revision 后才按该 revision 提交反馈 `load_batch`；`feedback_failed` 时显示“测量已生效、反馈未恢复”；失败/取消/超时（未知）明确提示且不自动重试。启动恢复的 `state.restore` 可见；`phase` 为 `applying_*` 时页面 250 ms 间隔有限轮询 `GET /api/state`（最多约 60 次/15 s）直到终态或耗尽，不依赖新帧。
+8. 页面“另存为…”用浏览器对话框把当前草稿文档写入用户选择的文件，不写默认用户配置、不应用设备/测量/反馈；后端 `PUT /api/config` → `SettingsStore` 仍保留默认用户配置的写入能力（页面不再调用）。回读 `GET /api/config` 查看默认用户/项目默认配置。显式“应用当前草稿的测量与反馈”调用 `POST /api/config/restore {config, restore_feedback:true}`，发送当前完整草稿文档（含当前测量草稿与 `feedback_workers` 原样语义），**不应用 device、不写文件**：后端先提交完整测量快照，只有 applied 且取得实际 revision 后才按该 revision 提交反馈 `load_batch`；`feedback_failed` 时显示“测量已生效、反馈未恢复”；失败/取消/超时（未知）明确提示且不自动重试。启动恢复的 `state.restore` 可见；`phase` 为 `applying_*` 时页面 250 ms 间隔有限轮询 `GET /api/state`（最多约 60 次/15 s）直到终态或耗尽，不依赖新帧。
 9. 关闭服务使用 Ctrl+C（或结束由本次启动、身份已核实的进程）；退出会取消未完成恢复、释放设备、关闭命令入口并回收后台线程。浏览器刷新/断连只释放该连接，不停止后台采集/测量或恢复任务；重连重新读取当前状态，不重放旧命令。
 10. 明确边界：没有自动放行真实输出或绕过核心许可的接口；由启动/显式恢复或目标更新得到的带真实目标任务保持暂停，需人工确认 `resume` 且核心许可成立（健康 ART 上直接新增的真实目标按核心既有 `add_worker` 规则运行；模拟/无输出许可/故障时保持暂停）。第二阶段验证为离线/回环/构建/浏览器 mock，**未获真实 ART/目标实机验收授权，本页不声明实机闭环或性能验收**；第三阶段与未关闭项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)。
 
@@ -85,7 +85,7 @@ cd ..
 - `--no-rpyc`：关闭默认开启的入站 RPyC 反馈设定值服务。
 - `--rpyc-host` / `--rpyc-port`：入站 RPyC 监听，默认 `127.0.0.1:18864`。
 
-导入 `scope.main`/`scope.application`/`scope.web` 不会启动服务。普通入口 `scope.main` 以 `restore_config_on_start=True` 构造 `ScopeApplication` 并让 Web 共用同一 `SettingsStore`；`ScopeApplication` 构造默认 `False`（不读取真实 `~/.digital_scope`，由测试/嵌入调用方显式开启）。普通入口启动时只恢复配置中的 `measurements` 与 `feedback_workers`（不应用 device、不打开设备、不等待帧）；`restore` 阶段经 `GET /api/state` 暴露，前端在 `applying_*` 期间有限轮询至终态。正常退出（Ctrl+C）在 `finally` 中调用 `ScopeApplication.stop()`，先取消未完成恢复，再关闭命令入口；退出后新命令收到 `shutdown` 回执，设备线程完成关闭，后台线程退出。不能用进程退出或超时证明驱动资源已释放，见下文“硬件错误与人工处理”。
+导入 `scope.main`/`scope.application`/`scope.web` 不会启动服务。普通入口 `scope.main` 以 `restore_config_on_start=True` 构造 `ScopeApplication` 并让 Web 共用同一 `SettingsStore`；`ScopeApplication` 构造默认 `False`（不读取真实用户配置 `config/config.json`，由测试/嵌入调用方显式开启）。普通入口启动时只恢复配置中的 `measurements` 与 `feedback_workers`（不应用 device、不打开设备、不等待帧）；`restore` 阶段经 `GET /api/state` 暴露，前端在 `applying_*` 期间有限轮询至终态。正常退出（Ctrl+C）在 `finally` 中调用 `ScopeApplication.stop()`，先取消未完成恢复，再关闭命令入口；退出后新命令收到 `shutdown` 回执，设备线程完成关闭，后台线程退出。不能用进程退出或超时证明驱动资源已释放，见下文“硬件错误与人工处理”。
 
 ## 设备配置、应用与查看
 
@@ -107,11 +107,12 @@ cd ..
 ## 配置保存与恢复
 
 1. `GET /api/config` 只读取草稿：用户文件存在时优先用户；用户文件缺失才读项目默认 `config/default_config.json`；用户文件缺少 `feedback_workers` 键时仅该段回退项目默认；显式 `"feedback_workers": []` 保留为空（不恢复项目默认任务）。读取不创建用户目录/文件、不应用硬件或测量。
-2. 旧格式 `channels/device/measurements/feedback_workers` 可直接读写；未编辑字段、未知额外字段和展示字段原样保留。用户配置默认位于 `~/.digital_scope/config.json`（测试必须注入临时路径，不触碰真实用户目录）。
-3. `PUT /api/config` 验证并原子保存完整草稿：临时文件 + fsync + 替换，覆盖前把旧文件保留为 `<user_path>.bak`；校验失败返回 400 且不改文件，写盘失败返回 500 且旧文件保持不变。保存不触发设备/测量/反馈应用。
+2. 旧格式 `channels/device/measurements/feedback_workers` 可直接读写；未编辑字段、未知额外字段和展示字段原样保留。用户配置默认位于仓库 `config/config.json`（与 `scope/` 同级，备份 `config/config.json.bak`；项目默认仍为 `config/default_config.json`）。`SCOPE_CONFIG_DIR` 环境变量可覆盖默认配置目录（用户配置随之变成 `<该目录>/config.json`），测试与浏览器回归必须用它或显式注入路径，不得写仓库 `config/config.json`。
+3. `PUT /api/config` 验证并原子保存完整草稿到默认用户配置：临时文件 + fsync + 替换，覆盖前把旧文件保留为 `<user_path>.bak`；校验失败返回 400 且不改文件，写盘失败返回 500 且旧文件保持不变。保存不触发设备/测量/反馈应用。页面的保存按钮已改为“另存为…”（见第 7 条），不再调用该接口；接口与 `SettingsStore` 的原子写/`.bak` 语义保留在后端。
 4. 重启普通服务默认自动恢复配置中的 `measurements` 与 `feedback_workers`：先提交完整测量快照，只有 `applied` 且取得实际 revision 后才以该 revision 提交反馈 `load_batch`；不应用 `device`、不打开设备、不等待帧；带真实目标的 worker 保持暂停、不创建 sender，直到人工放行；`feedback_workers` 缺失时不提交批次、显式 `[]` 清空任务。`ScopeApplication(restore_config_on_start=False)` 默认不恢复。页面显示 `state.restore` 阶段/结果；`applying_*` 期间 250 ms 有限轮询（最多约 60 次/15 s）直到终态或耗尽。普通启动恢复完成后仍需显式应用设备配置；真实输出仍需人工 `resume`。
 5. 显式“应用当前草稿的测量与反馈”调用 `POST /api/config/restore`（`{config: 当前完整草稿文档, restore_feedback: true}`）：不写文件、不应用 device；返回 `{ok, restore_id, outcome, message, measurement_revision, measurement, feedback}`。只有 `ok:true` 且 `outcome=applied` 显示恢复完成；`measurement applied` 但 `feedback_failed` 分开显示“测量已生效、反馈未恢复”；`cancelled`/`measurement_*`/未知明确提示，未知不自动重试。恢复与新的手动反馈操作会按后端语义取消未投递旧恢复；别在恢复 pending 时并发提交反馈写操作。
-6. 没有浏览器文件选择/另存为对话框，也没有“导出到专用验收路径”的界面；ART 验收所需专用 JSON 请复制/编辑项目默认配置或已保存草稿到证据目录（见 [ART 验收](ART_ACCEPTANCE.md)），不要把原始用户配置或敏感信息提交到仓库。
+6. “从文件加载并应用”（配置文件面板选择本机 JSON 文件）：`POST /api/config/load`（`{config}`，需本地会话 cookie 与 `X-Scope-Token`）只校验文档并返回规范化副本，不写文件、不读取服务端路径、不应用任何配置；前端随后整体替换设备/测量草稿并把来源标为“本地文件（未保存）”，再依次自动 `POST /api/device/apply`（**会连接 ART 并开始采集**）与 `POST /api/config/restore`（提交测量快照 + 反馈 `load_batch`）。文件缺少 `device` 或 `measurements` 段时不自动应用（只回填草稿并提示），因为草稿会退化为内置默认设备或空测量列表；设备未 `applied` 时停止，不提交测量与反馈；任一步失败或结果未知均不自动重试并在面板显示阶段；不写用户配置文件（来源变为 `file` 后需显式“另存为…”导出到所选文件；页面不再改写默认用户配置）；真实反馈目标保持暂停需人工放行。
+7. “另存为…”（配置面板）：点击后用浏览器保存对话框（File System Access API `showSaveFilePicker`，需 Chromium/Edge 且从本机回环地址打开页面）选择保存路径和名称，默认文件名 `config-<YYYYMMDD-HHMMSS>.json`；文档的 `feedback_workers` 段取自**当前运行任务**（`GET /api/feedback` 的 `worker_id`/`measurement_key`/`pid_config`/`target`，剔除 `status` 与 `pid_revision`），因此反馈面板里改过的目标（`device_id`/IP/端口/链路）、PID 与任务增删都会进入导出文件，而不是沿用读取时的文件原值；读取当前任务失败或结果未知时仍会继续另存，并沿用文档里的原列表（回执注明）。写入前经 `POST /api/config/load` 做文档边界校验/规范化（不写盘、不应用），再按与 `SettingsStore` 相同的格式（UTF-8、2 空格缩进、末尾换行）写入所选文件。**不写 `config/config.json`**：默认用户配置只由后端 `PUT /api/config`（脚本/测试/外部工具）或人工复制更新，因此另存后启动恢复读到的仍是默认用户配置；要恢复另存的文件请用“从文件加载并应用”或人工放到用户配置位置。在对话框取消（`AbortError`）、浏览器不提供该 API、或文档校验被拒时只显示回执、不写任何文件，也不静默回退到默认配置；写入失败不自动重试，并提示文件可能只写了一部分。另存只导出草稿（`feedback_workers` 为运行时投影），不应用到设备/测量/反馈。ART 验收所需专用 JSON 可直接“另存为…”到证据目录（见 [ART 验收](ART_ACCEPTANCE.md)）；不要把原始用户配置或敏感信息提交到仓库。
 
 ## 反馈编辑与人工放行
 
@@ -155,7 +156,7 @@ Mean 的 `plateau_check`/`plateau_abs_v`/`plateau_rel` 仍由 `MeasurementProces
 
 ### 配置 history
 
-在 `SettingsStore` 使用的本地 JSON（默认用户配置 `~/.digital_scope/config.json`，项目默认 `config/default_config.json`）中加入顶层 `history`：
+在 `SettingsStore` 使用的本地 JSON（默认用户配置 `config/config.json`，项目默认 `config/default_config.json`）中加入顶层 `history`：
 
 ```json
 {
@@ -169,7 +170,7 @@ Mean 的 `plateau_check`/`plateau_abs_v`/`plateau_rel` 仍由 `MeasurementProces
 ```
 
 - `enabled` 缺省 `true`；`directory` 缺省 `~/.digital_scope/history`；`interval_seconds` 与 `flush_interval_seconds` 缺省 `5` 与 `600` 秒。周期为有限正数并限制支持范围（`interval_seconds` 0.05–3600 秒、`flush_interval_seconds` 0.02–86400 秒），可小数、不必整除；`bool` 不算数字。`enabled` 非布尔、`directory` 为空/非字符串、周期非正/非有限或超出范围是配置错误。
-- 产品入口 `python -m scope.main` 启动时读取一次配置并传给 `ScopeApplication`；读取失败时**只禁用记录并记录日志**，服务照常启动（启动恢复仍按既有规则报告配置失败）。`ScopeApplication` 未收到显式 `history_config` 时默认禁用，不读取真实 `~/.digital_scope`。
+- 产品入口 `python -m scope.main` 启动时读取一次配置并传给 `ScopeApplication`；读取失败时**只禁用记录并记录日志**，服务照常启动（启动恢复仍按既有规则报告配置失败）。`ScopeApplication` 未收到显式 `history_config` 时默认禁用，不读取真实用户配置（`config/config.json`）。
 - **`--mock` 不记录**：即使配置 `enabled:true` 也不构造记录器、不创建目录/库、不接收运行中的模拟来源事件；`GET /api/state.history` 返回 `enabled:false, reason:"mock"`。启用记录本身不启动采集、不应用配置、不放行输出；浏览器关闭或刷新不影响记录。
 - `GET /api/state` 的 `history`（加性字段）报告 `enabled/reason/running/directory/interval_seconds/flush_interval_seconds/last_commit_utc/last_attempt_utc/last_error/consecutive_failures/pending_records/pending_since_utc/unsaved_from_utc/unsaved_to_utc/lost_records/lost_from_utc/lost_to_utc/records_written/batches_written`。禁用 `reason` 可为 `mock`/`disabled`/`not_configured`/`config_error`。记录器失败只体现在该状态与日志，不改变设备/测量/反馈许可。
 - 数据目录必须可写；按 UTC 自然月创建 `history-YYYYMM.db`（写入时伴随 SQLite WAL/SHM 临时文件），写入使用 WAL + `synchronous=FULL`。正常运行时最近一个未提交周期暂不在库内（默认最长约 10 分钟）；正常退出会封存尾段并限时提交，异常断电可能丢失上次成功提交后的缓存。

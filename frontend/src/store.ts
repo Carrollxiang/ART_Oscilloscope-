@@ -60,7 +60,8 @@ import type {
 } from './types';
 
 export const MAX_VISIBLE_CHANNELS = 4;
-export const STREAM_POINTS = 1000;
+/** 每路可见通道的显示点预算；WS 的 `points` 是共享总预算，故按通道数相乘发送。 */
+export const STREAM_POINTS_PER_CHANNEL = 3000;
 export const STREAM_HZ = 10;
 export const DEFAULT_VISIBLE_CHANNELS = [0, 1, 2, 3] as const;
 
@@ -84,12 +85,33 @@ export interface CommandFeedback {
 }
 
 export interface ConfigFeedback {
-  phase: 'idle' | 'pending' | 'saved' | 'reloaded' | 'failed' | 'unknown';
+  /** canceled：用户在“另存为”对话框取消，未写入任何文件。 */
+  phase: 'idle' | 'pending' | 'saved' | 'reloaded' | 'failed' | 'unknown' | 'canceled';
   localRequestId: string | null;
   message: string;
   source: string | null;
   errorCode: string | null;
   httpStatus: number | null;
+}
+
+/* ── 从本机文件加载并应用配置 ─────────────────────────── */
+
+/** 文件导入的总体阶段；设备与测量/反馈的逐项回执仍以 deviceFeedback / restoreFeedback 为准。 */
+export type ConfigImportPhase =
+  | 'idle'
+  | 'reading'
+  | 'validating'
+  | 'applying_device'
+  | 'applying_restore'
+  | 'applied'
+  | 'partial'
+  | 'failed'
+  | 'unknown';
+
+export interface ConfigImportFeedback {
+  phase: ConfigImportPhase;
+  fileName: string;
+  message: string;
 }
 
 /* ── 第二阶段模型 ─────────────────────────────────────── */
@@ -282,6 +304,10 @@ function idleCommand(): CommandFeedback {
   };
 }
 
+function idleConfigImport(): ConfigImportFeedback {
+  return { phase: 'idle', fileName: '', message: '' };
+}
+
 function idleConfigFeedback(): ConfigFeedback {
   return { phase: 'idle', localRequestId: null, message: '', source: null, errorCode: null, httpStatus: null };
 }
@@ -313,6 +339,7 @@ export interface ScopeStore {
   measurementDraft: MeasurementDraftRow[];
   deviceLoadNotes: string[];
   configFeedback: ConfigFeedback;
+  configImport: ConfigImportFeedback;
   deviceFeedback: CommandFeedback;
   measurementFeedback: CommandFeedback;
   lastAppliedDeviceSignature: string | null;
@@ -373,6 +400,7 @@ export const scope = reactive<ScopeStore>({
   measurementDraft: [],
   deviceLoadNotes: [],
   configFeedback: idleConfigFeedback(),
+  configImport: idleConfigImport(),
   deviceFeedback: idleCommand(),
   measurementFeedback: idleCommand(),
   lastAppliedDeviceSignature: null,
@@ -1380,7 +1408,7 @@ export function buildStreamUrl(channels: number[]): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const params = new URLSearchParams({
     channels: channels.join(','),
-    points: String(STREAM_POINTS),
+    points: String(STREAM_POINTS_PER_CHANNEL * Math.max(1, channels.length)),
     hz: String(STREAM_HZ),
   });
   return `${protocol}//${window.location.host}/api/stream?${params.toString()}`;
@@ -2067,23 +2095,57 @@ export async function submitMeasurements(): Promise<void> {
   scope.hasSessionCookie = api.readSessionToken() !== null;
 }
 
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`;
-  if (value !== null && typeof value === 'object') {
-    const record = value as Record<string, unknown>;
-    return `{${Object.keys(record)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
-      .join(',')}}`;
+/**
+ * 把当前运行任务重建为配置文档的 `feedback_workers` 段。
+ *
+ * 只取配置态字段（`worker_id` / `measurement_key` / `pid_config` / `target`），
+ * 不写 `status` 与 `pid_revision`。反馈面板里的目标（`device_id`/IP/端口）、PID 修改
+ * 以及任务增删都会因此进入另存文件，而不是沿用读取时的文件原值。
+ */
+function feedbackWorkersDocumentFromRuntime(workers: FeedbackEditWorkerDto[]): JsonObject[] {
+  return workers.map((worker) => ({
+    worker_id: worker.worker_id,
+    measurement_key: worker.measurement_key,
+    pid_config: worker.pid_config as unknown as JsonObject,
+    target: worker.target === null ? null : (worker.target as unknown as JsonObject),
+  }));
+}
+
+/** 只读读取当前运行任务（`GET /api/feedback`）；失败或形状不符返回 null，由调用方沿用文档原值。 */
+async function readRuntimeFeedbackWorkers(): Promise<JsonObject[] | null> {
+  try {
+    const res = await api.getFeedback();
+    const data = res.data;
+    if (!res.ok || !data || data.ok === false) return null;
+    const raw = data.workers;
+    if (!Array.isArray(raw)) return null;
+    const workers = raw
+      .map(normalizeEditWorker)
+      .filter((worker): worker is FeedbackEditWorkerDto => worker !== null);
+    return feedbackWorkersDocumentFromRuntime(workers);
+  } catch {
+    return null;
   }
-  return JSON.stringify(value);
+}
+
+/** 另存为的默认文件名：带本地时间戳，避免直接覆盖现场已有的配置备份。 */
+function defaultConfigFileName(): string {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return (
+    `config-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+    `-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.json`
+  );
 }
 
 /**
- * 显式“保存配置草稿”：PUT /api/config {config: 完整文档}。
- *  - 成功只表示草稿已保存，不代表已应用；
- *  - 4xx 明确拒绝显示失败；网络/5xx/未知结果只读回查是否已持久化，不自动重试写入；
- *  - 回查时保留当前草稿，不覆盖未保存编辑。
+ * 显式“另存为…”：用浏览器“另存为”对话框（File System Access API）选择保存路径与名称，
+ * 只把当前草稿文档写入用户选择的文件。
+ *  - 不写服务默认用户配置（config/config.json），不应用到设备/测量/反馈；
+ *  - feedback_workers 取当前运行任务（GET /api/feedback）；读取失败时沿用文档中的原列表；
+ *  - 写入前经 POST /api/config/load 由服务端做文档边界校验/规范化（不写盘、不应用）；
+ *  - 取消或浏览器不支持该 API 时只给回执，不写文件、不静默回退到默认配置；
+ *  - 写入失败/未知不自动重试（可能已写入部分内容）。
  */
 export async function saveConfig(): Promise<void> {
   if (scope.configFeedback.phase === 'pending') return;
@@ -2092,7 +2154,7 @@ export async function saveConfig(): Promise<void> {
     scope.configFeedback = {
       phase: 'failed',
       localRequestId: null,
-      message: '尚未成功读取配置，无法保存草稿（避免覆盖未知的现有配置）。请先点击“重新读取配置”。',
+      message: '尚未成功读取配置：另存为以已读取的配置文档为基底，请先点击“重新读取配置”。',
       source: null,
       errorCode: null,
       httpStatus: null,
@@ -2106,48 +2168,78 @@ export async function saveConfig(): Promise<void> {
     scope.configFeedback = {
       phase: 'failed',
       localRequestId: null,
-      message: `草稿校验未通过，未保存：${errors.join(' ')}`,
+      message: `草稿校验未通过，未另存为：${errors.join(' ')}`,
       source: null,
       errorCode: null,
       httpStatus: null,
     };
     return;
   }
+  const picker = typeof window !== 'undefined' ? window.showSaveFilePicker : undefined;
+  if (typeof picker !== 'function') {
+    scope.configFeedback = {
+      phase: 'failed',
+      localRequestId: null,
+      message:
+        '当前浏览器不提供“另存为”文件对话框（需要支持 File System Access API 的 Edge/Chromium，并从本地回环地址打开页面）。未写入任何文件，服务默认用户配置未被改写。',
+      source: null,
+      errorCode: null,
+      httpStatus: null,
+    };
+    return;
+  }
+
+  // “另存为”对话框必须在用户手势内发起：调用放在任何 await 之前。
+  let handle: ScopeSaveFileHandle;
+  try {
+    handle = await picker({
+      suggestedName: defaultConfigFileName(),
+      types: [{ description: '配置文件', accept: { 'application/json': ['.json'] } }],
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      scope.configFeedback = {
+        phase: 'canceled',
+        localRequestId: null,
+        message: '已取消另存为：未写入任何文件；服务默认用户配置与已生效的设备/测量/反馈均未改变。',
+        source: null,
+        errorCode: null,
+        httpStatus: null,
+      };
+      return;
+    }
+    scope.configFeedback = {
+      phase: 'failed',
+      localRequestId: null,
+      message: `无法打开另存为对话框（${errorMessage(error)}）：未写入任何文件。`,
+      source: null,
+      errorCode: null,
+      httpStatus: null,
+    };
+    return;
+  }
+
   const doc = buildConfigDoc(scope.rawConfig, scope.measurementDraft, dVal.payload, dVal.duration);
+  // 反馈段取当前运行任务（面板改过的目标/PID 与增删都进入导出文件）；
+  // 读取失败或形状不符时按约定继续另存，沿用配置文档中的原 feedback_workers。
+  const runtimeWorkers = await readRuntimeFeedbackWorkers();
+  if (runtimeWorkers !== null) {
+    doc.feedback_workers = runtimeWorkers;
+  }
   const localRequestId = nextLocalRequestId('config');
   scope.configFeedback = {
     phase: 'pending',
     localRequestId,
-    message: '正在保存配置草稿（仅保存，不应用到设备/测量/反馈）…',
+    message: '正在校验草稿文档并写入所选文件（仅另存，不应用到设备/测量/反馈）…',
     source: null,
     errorCode: null,
     httpStatus: null,
   };
   scope.hasSessionCookie = api.readSessionToken() !== null;
 
-  const res = await api.putConfig({ config: doc });
+  const res = await api.postConfigLoad({ config: doc });
   const data = res.data;
   const status = res.httpStatus;
-
-  if (res.ok && data && data.ok === true && isPlainRecord(data.config)) {
-    scope.rawConfig = cloneJson(data.config as JsonObject);
-    scope.configSource = typeof data.source === 'string' ? data.source : 'user';
-    if (typeof data.feedback_source === 'string') scope.feedbackSource = data.feedback_source;
-    scope.configLoadedAt = Date.now();
-    scope.configLoadedOnce = true;
-    scope.configError = null;
-    scope.configFeedback = {
-      phase: 'saved',
-      localRequestId,
-      message:
-        '草稿已保存到用户配置（仅保存草稿，未应用到设备、测量或反馈）。可点击“重新读取配置”确认。',
-      source: scope.configSource,
-      errorCode: null,
-      httpStatus: status,
-    };
-    return;
-  }
-
   const errorCode =
     data && typeof data.error_code === 'string'
       ? data.error_code
@@ -2155,33 +2247,15 @@ export async function saveConfig(): Promise<void> {
         ? data.code
         : null;
   const detail = res.message || '';
-  const authHint =
-    status === 403
-      ? '（本地会话凭据可能缺失或已失效：请刷新通过服务根路径打开的页面以重新获取 scope_session）'
-      : '';
-
-  // 服务端明确给出“未保存”错误码（参数/写入失败且旧配置保持不变）时，是已知失败而非未知结果。
-  const KNOWN_CONFIG_FAILURE_CODES = [
-    'config_invalid',
-    'config_write_failed',
-    'config_read_failed',
-    'invalid_request',
-    'invalid_json',
-    'payload_too_large',
-    'forbidden',
-    'not_found',
-    'method_not_allowed',
-  ];
-  const knownFailureByCode = errorCode !== null && KNOWN_CONFIG_FAILURE_CODES.includes(errorCode);
-
-  if (
-    (status !== null && status >= 400 && status < 500 && status !== 408 && status !== 429) ||
-    knownFailureByCode
-  ) {
+  const normalized =
+    res.ok && data && data.ok === true && isPlainRecord(data.config)
+      ? (data.config as JsonObject)
+      : null;
+  if (normalized === null) {
     scope.configFeedback = {
       phase: 'failed',
       localRequestId,
-      message: `保存失败（HTTP ${status ?? '—'}）：${detail || '服务拒绝该配置草稿'}${authHint}`,
+      message: `另存为前校验未通过（HTTP ${status ?? '—'}）：${detail || '服务拒绝该配置草稿'}。未写入任何文件。`,
       source: null,
       errorCode,
       httpStatus: status,
@@ -2189,40 +2263,39 @@ export async function saveConfig(): Promise<void> {
     return;
   }
 
-  // 未知结果：不自动重试写入；只读回查当前存储内容（保留草稿）。
-  const check = await fetchAndApplyConfig(true);
-  if (check.ok && check.data) {
-    const same = canonicalJson(check.data.config) === canonicalJson(doc);
-    if (same) {
-      scope.configFeedback = {
-        phase: 'saved',
-        localRequestId,
-        message:
-          '未收到明确保存回执，但已重新读取配置并确认内容已持久化：草稿已保存到用户配置（未应用到设备、测量或反馈）。',
-        source: check.data.source,
-        errorCode,
-        httpStatus: status,
-      };
-    } else {
-      scope.configFeedback = {
-        phase: 'unknown',
-        localRequestId,
-        message: `保存结果未知：已重新读取配置（当前存储来源：${check.data.source}），但存储内容与本次草稿不一致。草稿保留，未自动重试保存。`,
-        source: check.data.source,
-        errorCode,
-        httpStatus: status,
-      };
-    }
-  } else {
+  // 与后端 SettingsStore 写盘格式一致（UTF-8、2 空格缩进、末尾换行）。
+  const text = JSON.stringify(normalized, null, 2) + '\n';
+  try {
+    const writable = await handle.createWritable();
+    await writable.write(text);
+    await writable.close();
+  } catch (error) {
     scope.configFeedback = {
-      phase: 'unknown',
+      phase: 'failed',
       localRequestId,
-      message: `保存结果未知：未收到明确回执（${detail || `HTTP ${status ?? '—'}`}），且重新读取配置失败（${check.message}）。草稿保留，未自动重试保存；请检查连接后手动重读。`,
+      message:
+        `写入所选文件失败（${errorMessage(error)}）：该文件可能只写了一部分或保持原样，请检查后重试；` +
+        '未自动重试，也未改写服务默认用户配置。',
       source: null,
       errorCode,
       httpStatus: status,
     };
+    return;
   }
+
+  scope.configFeedback = {
+    phase: 'saved',
+    localRequestId,
+    message:
+      `已另存为「${handle.name}」（仅导出草稿，未应用到设备、测量或反馈，也未改写服务默认用户配置）。` +
+      (runtimeWorkers !== null
+        ? `feedback_workers 取自当前运行任务（${runtimeWorkers.length} 个）。`
+        : '未读取到当前反馈任务，feedback_workers 沿用配置文档中的原列表。') +
+      '要恢复到当前服务请用“从文件加载并应用”。',
+    source: scope.configSource,
+    errorCode: null,
+    httpStatus: status,
+  };
 }
 
 /* ── 测量草稿编辑动作（只改本地草稿，不发写请求） ───────── */
@@ -3144,6 +3217,169 @@ export async function restoreDraftMeasurementsAndFeedback(): Promise<void> {
     };
   }
   scope.hasSessionCookie = api.readSessionToken() !== null;
+}
+
+/* ── 从本机文件加载配置并自动应用（设备 → 测量与反馈） ── */
+
+/** 与后端 MAX_BODY_BYTES 一致的请求体上限（约 1MB）；超限在浏览器侧直接拒绝。 */
+const MAX_CONFIG_FILE_BYTES = 1024 * 1024;
+
+export function configImportBlockedReason(): string {
+  if (!scope.draftsReady) return '草稿正在读取初始化…';
+  if (
+    ['reading', 'validating', 'applying_device', 'applying_restore'].includes(scope.configImport.phase)
+  ) {
+    return '上一次文件加载/应用仍在进行…';
+  }
+  if (scope.configLoading) return '正在读取配置…';
+  if (scope.configFeedback.phase === 'pending') return '上一次保存仍在等待回执…';
+  if (scope.deviceFeedback.phase === 'pending') return '设备命令仍在等待回执…';
+  if (scope.measurementFeedback.phase === 'pending') return '测量提交仍在等待回执…';
+  if (scope.feedbackCommand.phase === 'pending') return '反馈命令仍在等待回执…';
+  if (scope.restoreFeedback.phase === 'pending') return '恢复仍在等待回执…';
+  return '';
+}
+
+/**
+ * 从本机 JSON 文件加载完整配置并自动应用。
+ *
+ * 顺序：读文件 → 后端校验（POST /api/config/load，不写盘不应用）→ 替换全部草稿 →
+ * 自动 apply 设备（POST /api/device/apply）→ 设备 applied 后才 restore 测量与反馈
+ * （POST /api/config/restore）。任一步失败/未知即停止后续步骤，不自动重试；不写入
+ * 用户配置文件；真实反馈目标沿用 restore 语义保持暂停，需人工放行。
+ */
+export async function importConfigFile(file: File): Promise<void> {
+  const busy = configImportBlockedReason();
+  if (busy) {
+    scope.configImport = { phase: 'failed', fileName: file.name, message: `未读取文件：${busy}` };
+    return;
+  }
+  if (file.size > MAX_CONFIG_FILE_BYTES) {
+    scope.configImport = {
+      phase: 'failed',
+      fileName: file.name,
+      message: `文件过大（${file.size} 字节，上限 ${MAX_CONFIG_FILE_BYTES} 字节）；未发送校验请求。`,
+    };
+    return;
+  }
+  scope.configImport = { phase: 'reading', fileName: file.name, message: '正在读取文件…' };
+  let text: string;
+  try {
+    text = await file.text();
+  } catch (error) {
+    scope.configImport = {
+      phase: 'failed', fileName: file.name, message: `读取文件失败：${errorMessage(error)}`,
+    };
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    scope.configImport = {
+      phase: 'failed', fileName: file.name, message: `文件不是有效 JSON：${errorMessage(error)}`,
+    };
+    return;
+  }
+  if (!isPlainRecord(parsed)) {
+    scope.configImport = {
+      phase: 'failed', fileName: file.name, message: '文件顶层必须是 JSON 对象（配置文档）；未应用任何配置。',
+    };
+    return;
+  }
+
+  scope.configImport = { phase: 'validating', fileName: file.name, message: '正在校验配置文档…' };
+  scope.hasSessionCookie = api.readSessionToken() !== null;
+  const res = await api.postConfigLoad({ config: parsed as Record<string, unknown> });
+  const data = res.data;
+  if (!res.ok || !data || data.ok !== true || !isPlainRecord(data.config)) {
+    const detail =
+      (data && typeof data.message === 'string' && data.message) || res.message || '服务端拒绝该配置文档';
+    scope.configImport = {
+      phase: 'failed',
+      fileName: file.name,
+      message: `配置文档校验未通过，未替换草稿也未应用：${detail}`,
+    };
+    return;
+  }
+
+  // 校验通过：整体替换草稿（与“重新读取配置”同一回填路径，只是来源是文件）。
+  const loadedDoc = cloneJson(data.config as JsonObject);
+  scope.rawConfig = loadedDoc;
+  scope.configSource = typeof data.source === 'string' ? data.source : 'file';
+  if (typeof data.feedback_source === 'string') scope.feedbackSource = data.feedback_source;
+  scope.configLoadedAt = Date.now();
+  scope.configLoadedOnce = true;
+  scope.configError = null;
+  const loadedDevice = deviceDraftFromConfig(scope.rawConfig);
+  scope.deviceDraft = loadedDevice.draft;
+  scope.deviceLoadNotes = loadedDevice.notes;
+  scope.measurementDraft = measurementDraftFromConfig(scope.rawConfig);
+  // 草稿被文件整体替换：取消旧草稿的测量选中与窗口解锁状态。
+  selectMeasurementTag(null);
+  scope.windowEditUnlocked = false;
+
+  // 缺 device/measurements 段时草稿会退化为内置默认设备或空测量列表；此时不自动应用，
+  // 避免用默认设备参数连接真实 ART，或用空快照清空当前生效测量。
+  const missingSections = ['device', 'measurements'].filter((key) => !(key in loadedDoc));
+  if (missingSections.length > 0) {
+    scope.configImport = {
+      phase: 'failed',
+      fileName: file.name,
+      message: `文件缺少 ${missingSections.join('、')} 段：草稿已按文件替换，但未自动应用设备/测量/反馈。请核对草稿后在设备与配置文件面板手动应用。`,
+    };
+    return;
+  }
+
+  scope.configImport = {
+    phase: 'applying_device',
+    fileName: file.name,
+    message: '已加载并校验文件；正在应用设备配置（连接 ART 并开始采集）…',
+  };
+  await applyDevice();
+  if (scope.deviceFeedback.phase !== 'applied') {
+    const phase: ConfigImportPhase = scope.deviceFeedback.phase === 'unknown' ? 'unknown' : 'failed';
+    scope.configImport = {
+      phase,
+      fileName: file.name,
+      message: `设备配置未应用成功（${scope.deviceFeedback.message}）。已停止：未提交测量与反馈，未自动重试；草稿已替换为文件内容。`,
+    };
+    return;
+  }
+
+  scope.configImport = {
+    phase: 'applying_restore',
+    fileName: file.name,
+    message: '设备已应用；正在提交测量草稿并恢复反馈任务…',
+  };
+  await restoreDraftMeasurementsAndFeedback();
+  const restorePhase = scope.restoreFeedback.phase;
+  if (restorePhase === 'applied') {
+    scope.configImport = {
+      phase: 'applied',
+      fileName: file.name,
+      message:
+        '文件配置已应用：设备、测量与反馈均有成功回执。真实反馈目标保持暂停，需在反馈任务管理中人工放行；用户配置文件未被改写。',
+    };
+  } else if (restorePhase === 'partial') {
+    scope.configImport = {
+      phase: 'partial',
+      fileName: file.name,
+      message: '设备已应用、测量已生效，但反馈任务未恢复（以反馈列表为准）。未自动重试；用户配置文件未被改写。',
+    };
+  } else if (restorePhase === 'unknown') {
+    scope.configImport = {
+      phase: 'unknown',
+      fileName: file.name,
+      message: '设备已应用；测量/反馈结果未知，已重读状态。未自动重试，请核对 state.restore 与反馈列表。',
+    };
+  } else {
+    scope.configImport = {
+      phase: 'failed',
+      fileName: file.name,
+      message: `设备已应用，但测量/反馈未生效（${scope.restoreFeedback.message}）。未自动重试；用户配置文件未被改写。`,
+    };
+  }
 }
 
 /* ── 初始化 / 清理 ────────────────────────────────────── */

@@ -2181,16 +2181,15 @@ def test_cli_port_zero_serves_real_http_and_uses_configured_directory(tmp_path):
     (static / "assets" / "history-test.js").write_text("export const ok = 1;\n", encoding="utf-8")
     before = dir_snapshot(history)
 
-    # 用真实用户配置（隔离 HOME/USERPROFILE 到临时目录）验证 --directory 缺省读取配置。
-    home = tmp_path / "home"
-    config_dir = home / ".digital_scope"
+    # 用真实用户配置（SCOPE_CONFIG_DIR 把默认配置目录隔离到临时目录）验证 --directory 缺省读取配置。
+    config_dir = tmp_path / "config"
     config_dir.mkdir(parents=True)
     (config_dir / "config.json").write_text(
         json.dumps({"history": {"enabled": False, "directory": str(history)}}) + "\n",
         encoding="utf-8",
     )
     log_path = tmp_path / "viewer.log"
-    env = _base_env({"HOME": str(home), "USERPROFILE": str(home), "HOMEDRIVE": home.drive or "C:", "HOMEPATH": str(home)[len(home.drive):] or "\\"})
+    env = _base_env({"SCOPE_CONFIG_DIR": str(config_dir)})
     with open(log_path, "w", encoding="utf-8") as log_handle:
         proc = subprocess.Popen(
             [sys.executable, "-X", "utf8", "-m", "scope.history_viewer",
@@ -2252,14 +2251,13 @@ def test_cli_port_zero_serves_real_http_and_uses_configured_directory(tmp_path):
 
 
 def test_cli_bad_config_fails_clearly(tmp_path):
-    home = tmp_path / "home"
-    config_dir = home / ".digital_scope"
+    config_dir = tmp_path / "config"
     config_dir.mkdir(parents=True)
     (config_dir / "config.json").write_text("{not valid json", encoding="utf-8")
     static = tmp_path / "dist"
     (static / "assets").mkdir(parents=True)
     (static / "history.html").write_text(STATIC_ENTRY, encoding="utf-8")
-    env = _base_env({"HOME": str(home), "USERPROFILE": str(home), "HOMEDRIVE": home.drive or "C:", "HOMEPATH": str(home)[len(home.drive):] or "\\"})
+    env = _base_env({"SCOPE_CONFIG_DIR": str(config_dir)})
     completed = subprocess.run(
         [sys.executable, "-X", "utf8", "-m", "scope.history_viewer", "--port", "0", "--static-dir", str(static)],
         cwd=str(REPO_ROOT), capture_output=True, text=True, encoding="utf-8",
@@ -2268,7 +2266,6 @@ def test_cli_bad_config_fails_clearly(tmp_path):
     assert completed.returncode != 0
     assert "历史回放目录配置不可用" in completed.stdout + completed.stderr
     assert not (config_dir / "history").exists()
-    assert not (home / ".digital_scope" / "history").exists()
 
 
 # ═══════════════════════════════════════════════════════════════════════

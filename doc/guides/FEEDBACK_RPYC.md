@@ -93,7 +93,7 @@ with socket.create_connection((host, 18864), timeout=5) as sock:
 - 大幅改值可能触发相对误差跳帧保护。目标绝对值不超过 `1e-9` 时无法执行该相对保护，依赖它的任务应将零附近排除在允许范围外。
 - 保持运行/暂停/停止状态及暂停原因；同值重复设置不清空历史。
 - 输出限幅、积分限幅、无效测量暂停、趋势保护仍生效。已发出的旧设备指令可能继续完成。
-- 后台 `feedback.status` 由 `ScopeApplication` 锁存并可供 Web state/`GET /api/feedback`/RPyC 查询。运行中的设定值修改与 Web 反馈编辑都不自动保存文件，也不自动写回用户配置；持久化需通过显式保存配置草稿操作。
+- 后台 `feedback.status` 由 `ScopeApplication` 锁存并可供 Web state/`GET /api/feedback`/RPyC 查询。运行中的设定值修改与 Web 反馈编辑都不自动保存文件，也不自动写回用户配置；持久化需通过显式操作（配置面板“另存为…”导出文件，或后端 `PUT /api/config`/`SettingsStore`）。
 - 多客户端修改按命令实际执行顺序生效，后执行的目标覆盖先执行的目标。
 
 成功结果包含 `ok=true`、`request_id`、`worker_id`、`previous_value`、`preset_value`、`max_error_ratio`、`status`、`changed`。查询结果分别以 `workers` 或 `worker` 携带状态快照；包括目标、测量项、运行状态、保护参数、最近读数与暂停原因。

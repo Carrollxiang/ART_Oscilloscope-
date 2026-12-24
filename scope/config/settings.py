@@ -537,15 +537,27 @@ class SettingsStore:
 class ConfigManager:
     """旧配置数据入口（只保留数据读写能力，不接收 main_window/UI）。"""
 
-    _default_dir = Path.home() / ".digital_scope"
-    _project_default_path = (
-        Path(__file__).resolve().parents[2] / "config" / "default_config.json"
-    )
+    # 默认配置目录与项目默认配置都在仓库根下的 config/（与 scope 同级），
+    # 不再落到用户主目录的 ~/.digital_scope。
+    _project_root = Path(__file__).resolve().parents[2]
+    _default_dir = _project_root / "config"
+    _project_default_path = _default_dir / "default_config.json"
+    # 覆盖默认配置目录的环境变量：测试/浏览器回归/多实例演示用于隔离；
+    # 未设置时就是仓库 config/。
+    ENV_CONFIG_DIR = "SCOPE_CONFIG_DIR"
+
+    @staticmethod
+    def default_dir() -> Path:
+        """当前生效的默认配置目录（`SCOPE_CONFIG_DIR` 非空时以它为准）。"""
+        override = os.environ.get(ConfigManager.ENV_CONFIG_DIR, "").strip()
+        if override:
+            return Path(override).expanduser()
+        return ConfigManager._default_dir
 
     @staticmethod
     def default_filepath() -> str:
         """返回默认用户配置文件路径；不创建目录、不写文件。"""
-        return str(ConfigManager._default_dir / "config.json")
+        return str(ConfigManager.default_dir() / "config.json")
 
     @staticmethod
     def project_default_filepath() -> str:

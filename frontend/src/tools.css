@@ -244,6 +244,11 @@
 .config-manager .result-box { max-height: 37%; }
 .config-manager .restore-split { gap: 5px; font-size: 12px; }
 .config-manager .restore-part { padding: 4px 8px; }
+/* 文件输入被 .sr-only 隐藏：label 作为按钮，需要自己的可点/禁用样式。 */
+.config-manager .file-key { cursor: pointer; }
+.config-manager .file-key:hover { border-color: var(--muted); background-color: var(--input); }
+.config-manager .file-key.blocked { opacity: 0.55; cursor: not-allowed; }
+.config-manager .file-key:focus-within { outline: 2px solid var(--signal); outline-offset: 1px; }
 @media (max-height: 820px) {
   .file-row { padding-block: 8px; }
   .file-note { margin-bottom: 12px; }

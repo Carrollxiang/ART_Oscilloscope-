@@ -101,7 +101,10 @@ MeasurementControl → measurement.result → 事件观察者（HTTP 请求以�
 RPyC setpoint / Web 反馈编辑与恢复 → FeedbackControl → feedback.worker.command → FeedbackCommandWorker
                                                              → FeedbackManager / Worker
 Vue 设备 test/retry → scope/web.py → ConfigControl（action=test/retry）→ ConfigWorker → DeviceManager
-Vue config 保存/读取 ↔ HTTP /api/config → SettingsStore（仅数据，不触达硬件/反馈）
+Vue config 读取 ↔ HTTP GET /api/config → SettingsStore；HTTP PUT /api/config 保留默认用户配置写入能力（页面不再调用，仍仅数据、不触达硬件/反馈）
+Vue 另存为配置 → GET /api/feedback（把当前运行任务投影为文档 feedback_workers；失败沿用文档原值）→ POST /api/config/load（只校验/规范化外来文档，不写盘、不应用）→ 浏览器保存对话框写用户选择的文件（不写默认用户配置）
+Vue 从文件加载配置 → POST /api/config/load（只校验外来文档，不写盘、不应用）
+  → 页面替换草稿 → POST /api/device/apply → 设备 applied 后 POST /api/config/restore（顺序自动应用，失败/未知即停）
 Vue 配置恢复 / 启动恢复 → POST /api/config/restore / ScopeApplication.start_restore
   → MeasurementControl（完整测量快照）→ applied 且实际 revision → FeedbackControl.load_batch(expected_measurement_revision)
   （不应用 device、不打开设备、不等待新帧；恢复的真实目标保持暂停；不写配置文件，启动恢复只读配置）
@@ -242,7 +245,7 @@ DeviceConfig 默认 16 通道、30,000 Sa/s、15,000 点，`acquisition_mode="co
 
 [30 路演示](../../start_mock.bat) 显式选择 `--mock --demo-30`。独立临时目录隔离配置与诊断记录，RPyC 和长期记录关闭。`ScopeApplication` 将演示的模拟器工厂传给 `DeviceManager`，实例仍由设备线程创建。入口关闭自动恢复调度，在 `start()` 后调用一次 `start_restore(source="startup")`，等待测量和反馈批次生效。随后通过 `ConfigControl.submit(..., action="apply")` 单独启动模拟采集。恢复逻辑本身仍不应用设备。演示配方只提供定义和无输出目标的任务，模拟帧沿既有 EventBus、MeasurementProcessor 和反馈链路处理。正常退出时先停止应用，再清理临时目录。
 
-配置读取只产生草稿；保存只写用户文件。应用设备、提交测量与恢复反馈是独立的显式操作，各自有 completion/状态回执，无法跨三者原子回滚。启动恢复与 `POST /api/config/restore` 只恢复 `measurements` 与（请求时）`feedback_workers`：先提交完整测量快照，只有 `applied` 且取得实际 `status.revision` 后才以该 revision 提交 `load_batch`；测量失败、超时或取消不投递旧批次，反馈失败保留原任务；新恢复或手动反馈操作取消尚未投递的旧恢复；不应用 `device`、不打开设备、不等待新帧；恢复的真实目标保持 `require_resume` 暂停、不创建 sender，需本地操作员人工放行；两者都不写配置文件（启动恢复读取 `SettingsStore`，显式恢复不读盘）。`ScopeApplication(..., settings=None, restore_config_on_start=False, restore_timeout_s=10.0)` 默认关闭启动恢复且不读取真实 `~/.digital_scope`；普通入口 `scope.main` 以 `restore_config_on_start=True` 构造并与 Web 共用同一 `SettingsStore`；`FeedbackControl` 的 `load_batch`、`expected_measurement_revision` 与整批校验语义保持不变。每阶段恢复等待上限 `restore_timeout_s`（默认 10 s）与 Web `action_timeout_s`（默认 10 s）是两层；等待超时或 expired 只取消尚未投递的恢复，不补投反馈，已投递批次不撤回。恢复进行阶段经 `GET /api/state` 的 `restore` 暴露，前端在 `applying_*` 期间有限轮询至终态；WS 不新增 topic、不单独推送恢复阶段变化，仅在初始 `state` 与既有状态事件触发重读时携带最新 `restore`。
+配置读取只产生草稿；保存只写用户文件。应用设备、提交测量与恢复反馈是独立的显式操作，各自有 completion/状态回执，无法跨三者原子回滚。启动恢复与 `POST /api/config/restore` 只恢复 `measurements` 与（请求时）`feedback_workers`：先提交完整测量快照，只有 `applied` 且取得实际 `status.revision` 后才以该 revision 提交 `load_batch`；测量失败、超时或取消不投递旧批次，反馈失败保留原任务；新恢复或手动反馈操作取消尚未投递的旧恢复；不应用 `device`、不打开设备、不等待新帧；恢复的真实目标保持 `require_resume` 暂停、不创建 sender，需本地操作员人工放行；两者都不写配置文件（启动恢复读取 `SettingsStore`，显式恢复不读盘）。默认配置目录为仓库 `config/`（用户草稿 `config/config.json`、项目默认 `config/default_config.json`；`SCOPE_CONFIG_DIR` 可覆盖用户配置目录）；`ScopeApplication(..., settings=None, restore_config_on_start=False, restore_timeout_s=10.0)` 默认关闭启动恢复且不读取真实用户配置；普通入口 `scope.main` 以 `restore_config_on_start=True` 构造并与 Web 共用同一 `SettingsStore`；`FeedbackControl` 的 `load_batch`、`expected_measurement_revision` 与整批校验语义保持不变。每阶段恢复等待上限 `restore_timeout_s`（默认 10 s）与 Web `action_timeout_s`（默认 10 s）是两层；等待超时或 expired 只取消尚未投递的恢复，不补投反馈，已投递批次不撤回。恢复进行阶段经 `GET /api/state` 的 `restore` 暴露，前端在 `applying_*` 期间有限轮询至终态；WS 不新增 topic、不单独推送恢复阶段变化，仅在初始 `state` 与既有状态事件触发重读时携带最新 `restore`。`POST /api/config/load` 只校验页面提交的外来配置文档（`validate_config_document`）并返回规范化副本与 `source:"file"`/`feedback_source:"file|none"`，不写文件、不读服务端路径、不应用任何配置；页面据其替换草稿后按设备 `apply` → 测量/反馈 `restore` 的顺序自动应用，设备未 `applied` 即停止且失败/未知不自动重试，不写用户配置文件，真实反馈目标仍保持暂停。配置面板的保存已改为“另存为…”：文档的 `feedback_workers` 取当前运行任务（`GET /api/feedback`，只保留 `worker_id`/`measurement_key`/`pid_config`/`target`；读取失败时沿用文档原列表），再经 `POST /api/config/load` 校验/规范化后由浏览器保存对话框（File System Access API）写入用户选择的路径与文件名，不写 `config/config.json`、不应用任何配置；取消、浏览器不支持或校验被拒时不写文件。默认用户配置仍由后端 `PUT /api/config` 维护，启动恢复读的仍是它。
 
 ## ART 验收路径
 

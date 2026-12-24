@@ -53,7 +53,7 @@ Manager 共享一个 `frame.fitted` 订阅，按 `measurement_key == Measurement
 
 ### 配置恢复与拒绝
 
-- **启动恢复**：`scope.main` 默认以 `restore_config_on_start=True` 构造 `ScopeApplication` 并让 Web 共用同一 `SettingsStore`；`ScopeApplication(..., settings=None, restore_config_on_start=False, restore_timeout_s=10.0)` 构造默认 `False`（不读取真实 `~/.digital_scope`，由单测/嵌入调用方显式开启）。启动后读取配置，只把 `measurements` 与 `feedback_workers` 提交给核心：不应用 `device`、不打开设备、不等待新帧、不写配置文件。真实目标 worker 保持暂停且不创建 sender，直到本地操作员手动放行。
+- **启动恢复**：`scope.main` 默认以 `restore_config_on_start=True` 构造 `ScopeApplication` 并让 Web 共用同一 `SettingsStore`；`ScopeApplication(..., settings=None, restore_config_on_start=False, restore_timeout_s=10.0)` 构造默认 `False`（不读取真实用户配置，默认 `config/config.json`，由单测/嵌入调用方显式开启）。启动后读取配置，只把 `measurements` 与 `feedback_workers` 提交给核心：不应用 `device`、不打开设备、不等待新帧、不写配置文件。真实目标 worker 保持暂停且不创建 sender，直到本地操作员手动放行。
 - **显式恢复**：`POST /api/config/restore`（body 精确 `{config, restore_feedback}`）只恢复测量与（请求时）反馈；不保存文件、不应用 `device`。`restore_feedback=false` 时只提交测量。恢复由 `ScopeApplication` 拥有，不依赖浏览器连接或新帧。
 - **顺序与失败**：恢复先提交完整测量快照，只有 completion `applied` 且取得实际 `status.revision` 后，才以该 revision 提交 `load_batch(expected_measurement_revision=实际 revision)`；测量失败、超时或取消不投递反馈并保留原任务；反馈批次失败整批保留原任务；`feedback_workers` 缺失时不提交批次、显式 `[]` 提交空批次；配置文件损坏使恢复进入失败终态但服务继续运行。恢复不依赖首帧或固定延时。
 - **取消与并发**：新的恢复或任一 Web 手动反馈写操作（add/update_pid/update_target/pause/resume/remove/batch）会取消尚未投递反馈的旧恢复；“是否已取消”的检查与提交 `load_batch` 之间原子串行化。已投递的批次不撤回，按 EventBus 顺序与执行时 `expected_measurement_revision` 生效；旧恢复的取消或完成不得覆盖新恢复状态与 worker。服务退出取消未完成恢复。每阶段恢复等待上限为 `restore_timeout_s`（默认 10 s），与 Web `action_timeout_s` 为两层；HTTP 等待超时若反馈尚未投递则取消本次恢复并返回 `outcome=unknown`/`error_code=wait_timeout`，已投递则只结束等待、不撤回核心命令；超时/expired 不补投反馈。

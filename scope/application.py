@@ -218,7 +218,7 @@ class ScopeApplication:
         self.restore_config_on_start: bool = bool(restore_config_on_start)
         if settings is not None and not callable(getattr(settings, "load", None)):
             raise TypeError("settings 必须提供 load() 方法")
-        # 默认不读取真实 ~/.digital_scope：只有显式开启启动恢复且未注入 settings
+        # 默认不读取真实用户配置（默认 config/config.json）：只有显式开启启动恢复且未注入 settings
         # 时才构造默认 SettingsStore；main 会同时把同一 store 交给 Web 复用。
         if settings is None and self.restore_config_on_start:
             settings = SettingsStore()
@@ -501,7 +501,7 @@ class ScopeApplication:
                 self._config_worker.start()
 
                 # 启动恢复：只提交测量/反馈配置，不应用设备、不等待新帧。
-                # 默认关闭以隔离单测与真实 ~/.digital_scope；main 显式开启。
+                # 默认关闭以隔离单测与真实用户配置（config/config.json）；main 显式开启。
                 if self.restore_config_on_start and self._settings is not None:
                     self._begin_startup_restore()
             except BaseException:

@@ -16,7 +16,7 @@ import {
 import {
   MAX_VISIBLE_CHANNELS,
   STREAM_HZ,
-  STREAM_POINTS,
+  STREAM_POINTS_PER_CHANNEL,
   activeSpecs,
   canEditSelectedWindow,
   commitWindowDrag,
@@ -202,7 +202,8 @@ const overlay = computed<OverlayInfo | null>(() => {
   if (scope.wsStatus === 'connecting' || scope.wsStatus === 'idle') {
     return {
       title: '正在连接波形流…',
-      detail: `同源 WebSocket /api/stream（points=${STREAM_POINTS}, hz=${STREAM_HZ}）`,
+      detail: `同源 WebSocket /api/stream（每路 ${STREAM_POINTS_PER_CHANNEL} 点 × `
+        + `${Math.max(1, scope.selectedChannels.length)} 路, hz=${STREAM_HZ}）`,
       tone: 'info',
       action: null,
     };

@@ -12,7 +12,6 @@ import type {
   FeedbackListDto,
   HttpResult,
   PidConfigDto,
-  PutConfigPayload,
   SubmitMeasurementsPayload,
   TargetDto,
 } from './types';
@@ -185,8 +184,9 @@ export function putMeasurements(payload: SubmitMeasurementsPayload): Promise<Htt
   return requestJson('PUT', '/api/measurements', payload, { write: true });
 }
 
-export function putConfig(payload: PutConfigPayload): Promise<HttpResult> {
-  return requestJson('PUT', '/api/config', payload, { write: true });
+/** 校验本机文件里的配置文档：后端只返回规范化副本，不写配置文件、不应用任何配置。 */
+export function postConfigLoad(payload: { config: Record<string, unknown> }): Promise<HttpResult> {
+  return requestJson('POST', '/api/config/load', payload, { write: true });
 }
 
 /* ── 第二阶段：设备 test / retry ───────────────────────── */

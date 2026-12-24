@@ -21,6 +21,7 @@
 * ``PUT  /api/measurements``
 * ``GET  /api/config``
 * ``PUT  /api/config``
+* ``POST /api/config/load``
 * ``POST /api/config/restore``
 * ``GET  /api/feedback``
 * ``POST /api/feedback/workers``
@@ -94,7 +95,11 @@ SESSION_HEADER_NAME = "X-Scope-Token"
 DEFAULT_CHANNELS: tuple[int, ...] = (0, 1, 2, 3)
 MAX_CHANNELS = 4
 CHANNEL_MIN, CHANNEL_MAX = 0, 15
-DEFAULT_POINTS, MIN_POINTS, MAX_POINTS = 1000, 50, 2000
+# ``points`` 是可见通道共享的总预算（按通道均分）：前端按每路通道 3000 点、
+# 最多 ``MAX_CHANNELS`` 路请求，上限因此为 4 * 3000。
+PER_CHANNEL_POINTS = 3000
+DEFAULT_POINTS, MIN_POINTS = 1000, 50
+MAX_POINTS = MAX_CHANNELS * PER_CHANNEL_POINTS
 DEFAULT_HZ, MIN_HZ, MAX_HZ = 10, 1, 10
 
 STATE_TOPICS: tuple[str, ...] = (
@@ -1415,6 +1420,36 @@ async def _api_put_config(request: Request) -> JSONResponse:
 
 
 @_http_endpoint
+async def _api_config_load(request: Request) -> JSONResponse:
+    """POST /api/config/load：校验页面提交的外来配置文档并返回规范化副本。
+
+    只做边界校验（结构/类型/长度）；不写配置文件、不应用设备/测量/反馈，
+    也不读取磁盘。回填草稿与后续自动 apply/restore 由页面显式发起。
+    """
+    context = _context(request)
+    forbidden = _write_guard(request, context.token)
+    if forbidden is not None:
+        return forbidden
+    body = await _read_json_object(request)
+    _require_exact_keys(body, ("config",), "请求体")
+    doc = body["config"]
+    if not isinstance(doc, dict):
+        raise _RequestError(400, "config_invalid", "config 必须是 JSON 对象")
+    try:
+        loaded = await asyncio.to_thread(validate_config_document, doc)
+    except ConfigError as exc:
+        logger.warning("拒绝加载无效配置文档: %s", exc)
+        return _error(400, "config_invalid", str(exc))
+    return _json_response({
+        "ok": True,
+        "source": "file",
+        # 文件中的反馈段随草稿一起使用；没有该段时不回退用户/项目默认。
+        "feedback_source": "file" if "feedback_workers" in loaded else "none",
+        "config": loaded,
+    })
+
+
+@_http_endpoint
 async def _api_get_feedback(request: Request) -> JSONResponse:
     """GET /api/feedback：从 Manager 权威 worker 对象读取完整编辑数据。"""
     context = _context(request)
@@ -2274,6 +2309,7 @@ def create_web_app(
         Route("/api/measurements", _api_measurements, methods=["PUT"]),
         Route("/api/config", _api_get_config, methods=["GET"]),
         Route("/api/config", _api_put_config, methods=["PUT"]),
+        Route("/api/config/load", _api_config_load, methods=["POST"]),
         Route("/api/config/restore", _api_config_restore, methods=["POST"]),
         Route("/api/feedback", _api_get_feedback, methods=["GET"]),
         Route("/api/feedback/workers", _api_feedback_add, methods=["POST"]),

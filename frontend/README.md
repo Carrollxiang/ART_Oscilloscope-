@@ -18,7 +18,7 @@
 | 采集设置 | 左侧修改设备、采样与触发草稿，并核对当前生效配置。右侧对照各通道量程。底部区分草稿测试、应用与按最近生效配置重试，可分别回看回执。 |
 | 测量编辑 | 主波形旁查看生效列表，下方编辑完整测量草稿。按标签、显示名、通道或任务号查找，点行同步定位两个列表。点订阅编号打开反馈任务管理，同一测量有多个订阅时可选任务。 |
 | 反馈任务管理 | 按任务、订阅测量或输出地址搜索。右侧核对实收、目标、误差、近 60 秒订阅测量、PID 和输出链路。可直接打开长期趋势、测量编辑或示波定位。切到其他任务后可以点“返回…的编辑草稿”继续原任务。 |
-| 配置文件 | 对照文件来源、待保存的设备与测量草稿，以及恢复时将使用的反馈列表。运行任务的参数编辑不会写回文件。显式空列表会在恢复时清空任务。 |
+| 配置文件 | 对照文件来源、待保存的设备与测量草稿，以及恢复时将使用的反馈列表。运行任务的参数编辑不会写回文件。显式空列表会在恢复时清空任务。“从文件加载并应用”选择本机 JSON 后校验、替换草稿并依次自动应用设备、测量与反馈。 |
 | 多路趋势 | 从测量编辑或波形诊断进入，按测量查找、单独显示或叠加比较。移动指针按同一帧核对读数，缺失值显示为横线。可回到波形诊断定位来源。 |
 | 运行详情 | 从状态栏查看实例与连接、设备与输出许可、测量版本、任务计数和恢复进度。最新测量帧和帧龄与测量页同步。 |
 
@@ -29,7 +29,8 @@
   - 最多 4 路原生 Canvas 波形（WS 显示流）、固定通道配色、标量测量半透明窗口/边界/题注、按标签选择与定位、窗口默认锁定/选中解锁拖动或数字编辑、滚轮缩放/区间读数/Shift 拖动平移/恢复视野。
   - Vpp / Vmax / Vmin / Mean / Ratio 完整草稿编辑与 11 字段完整快照提交；Mean 平台检查（`plateau_check` / `plateau_abs_v` / 界面百分比→提交比例的 `plateau_rel`）；平台告警同 tag 30 秒去重（反馈继续、不清测量值、旧快照不提醒）；原生 Canvas 趋势（每 tag 约 3,600 点、显示抽取 ≤600 点、图例显隐、缩放/平移/恢复、换代/改定义清理）。
   - 反馈实时状态 + 完整 PID/目标编辑、新增（active 测量 tag、自动未占用 `wN`、none/AD9910/RTMQ/DAC 完整字段）、PID/target 版本约束、暂停/人工确认 `resume`/移除、确认对话框与回执/未知提示。
-  - 配置草稿保存/回读、显式“应用当前草稿的测量与反馈”（`POST /api/config/restore`，不应用 device、不写文件）、启动恢复状态展示与 `applying_*` 有限轮询。
+  - 配置“另存为…”（浏览器保存对话框写所选文件，不写默认用户配置）/回读、显式“应用当前草稿的测量与反馈”（`POST /api/config/restore`，不应用 device、不写文件）、启动恢复状态展示与 `applying_*` 有限轮询。
+  - “从文件加载并应用”：选择本机 JSON → `POST /api/config/load` 校验（不写盘不应用）→ 替换草稿 → 自动 `POST /api/device/apply` → 设备 `applied` 后自动 `POST /api/config/restore`；设备未应用即停止，失败/未知不自动重试，不写用户配置文件，真实反馈目标仍需人工放行。
   - 代次与 revision 过滤、旧结果清理、未知结果不自动重试、启动只读不写。
 - 明确边界：真实输出仍由核心健康/帧时效/测量版本/人工许可裁决，`resume` 回执不表示运行或已许可；由启动/显式恢复或目标更新得到的带真实目标任务保持暂停，健康 ART 上直接新增的真实目标按核心既有规则运行（模拟/无许可/故障时暂停）；没有自动恢复真实输出。多用户/远程/配方/数据库、趋势持久化/导出、跨重启资源账本不在本阶段；本页验证为隔离 mock/构建，不声明实机验收或全量回归。
 
@@ -61,7 +62,7 @@ npm run smoke              # 真实 Edge/Chrome + 隔离的 Python 模拟服务
 
 `scope.main` 产品入口默认开启启动恢复：启动后自动恢复配置中的 `measurements` 与 `feedback_workers`（不应用 device、不打开设备、不等待帧；真实目标保持暂停）；前端只读展示 `state.restore`，在 `applying_*` 阶段有限轮询。`ScopeApplication` 构造默认 `restore_config_on_start=False`，供测试/嵌入调用方显式开启。
 
-验收请使用临时用户目录与临时 cwd（避免写入真实 `~/.digital_scope` 与仓库 `logs/`），例如把 `USERPROFILE`/`HOME` 指向临时目录，并让 Python 从临时 cwd 启动、用 `PYTHONPATH` 指向仓库：`logs/hardware.jsonl`、`logs/plateau.log` 与 `~/.digital_scope/config.json` 都会落在该临时目录内。`npm run smoke` 已自动完成这套隔离。
+验收请使用临时配置目录与临时 cwd（避免写入仓库 `config/config.json` 与仓库 `logs/`）：把 `SCOPE_CONFIG_DIR` 指向临时目录（默认用户配置随之落到 `<临时>/config.json`），并让 Python 从临时 cwd 启动、用 `PYTHONPATH` 指向仓库，`logs/hardware.jsonl`、`logs/plateau.log` 就落在该临时 cwd 内；`USERPROFILE`/`HOME` 仍用于隔离历史默认目录 `~/.digital_scope/history`。`npm run smoke` 已自动完成这套隔离。
 
 ### 开发模式（可选）
 
@@ -125,8 +126,9 @@ frontend/
 | 反馈暂停/恢复/移除 | `POST .../{id}/pause`、`POST .../{id}/resume`、`DELETE .../{id}` | pause/resume body `{}`、remove 无 body；暂停直接提交，恢复和移除需确认（`resume` 对真实目标明确“人工放行/恢复输出”）；`resume` 回执不把任务标为 running，运行状态以 `state.feedback` 为准。 |
 | 配置读取 | `GET /api/config` | 回填设备/测量草稿、来源 `user/default/missing` 与 `feedback_source`；读取不写文件、不应用。 |
 | 配置保存 | `PUT /api/config`，body `{config}` | 仅保存完整配置草稿（未知顶层字段、`channels`、`params/config` 未知字段、测量行 `name/channel_name`/未知字段原样保留；`feedback_workers` 显式 `[]` 保持为空、缺失保持缺失）；不应用到设备/测量/反馈。 |
+| 配置加载 | `POST /api/config/load`，body `{config}` | 校验页面提交的外来配置文档并返回规范化副本与 `source:"file"`、`feedback_source:"file|none"`；不写文件、不读服务端路径、不应用；写守卫与写请求相同。前端随后替换草稿并自动 `POST /api/device/apply` → `POST /api/config/restore`；文件缺 `device`/`measurements` 段时不自动应用（只回填草稿并提示）；任一步失败/未知停止且不重试。 |
 | 配置恢复 | `POST /api/config/restore`，body `{config, restore_feedback:true}` | 用当前完整草稿文档（含当前测量草稿与 `feedback_workers` 原样语义）显式恢复；不应用 device、不写文件；仅 `ok:true && outcome=applied` 显示完成；`feedback_failed` 分开显示“测量已生效、反馈未恢复”；失败/取消/未知不自动重试。 |
-| 波形流 | `WS /api/stream?channels=0,1,2,3&points=1000&hz=10` | 通道来自选择，最多 4 路、至少 1 路（升序，0-based）；选择变化关闭旧连接并用新参数重连；重连只读状态，不重放任何命令。 |
+| 波形流 | `WS /api/stream?channels=0,1,2,3&points=12000&hz=10` | 通道来自选择，最多 4 路、至少 1 路（升序，0-based）；`points` 是可见通道共享的显示点总预算，前端按每路 3000 点 × 通道数发送（上限 12000）；选择变化关闭旧连接并用新参数重连；重连只读状态，不重放任何命令。 |
 
 `GET /api/state` 与 WS `state` 还包含只读 `restore`：`{known:true, restore_id, source:"startup|web|none", phase:"idle|applying_measurements|applying_feedback|applied|failed|cancelled", outcome, message, measurement_revision}`。恢复不新增 EventBus topic，WS 不单独推送恢复阶段变化；前端在 `applying_*` 期间以 250 ms 间隔轮询 `GET /api/state`（最多 60 次/约 15 s），到终态/上限即停，超限提示不视为完成；支持手动“刷新恢复状态”。
 
@@ -180,8 +182,8 @@ frontend/
 
 - 设备状态推送**绝不**回填设备/测量草稿；只有启动读取与显式“重新读取配置”会替换草稿。
 - `ai_channels` 编辑时同步 `channels_enabled` 与量程数组；连续模式下若 ART 触发源是原通道范围内的 `aiN` 且新范围不含它，会自动调整为首个新通道并在界面提示。`duration` 与 `record_length` 双向联动（钳制到 ≥2 点、≤60 s）；`sample_rate` 变化时保持 `duration` 并重算 `record_length`。
-- `measurements` 草稿初始来自已保存配置，**不等于**当前已生效 specs：界面分别显示并提示“未提交更改/已生效一致/校验错误”。配置保存前要求草稿校验通过；若尚未成功读取过配置，保存按钮禁用，避免用内置初始草稿覆盖未知用户配置。
-- 配置文档保留 `channels`、未知顶层字段、`params/config` 未知字段、测量行 `name/channel_name`/未知字段、`feedback_workers` 显式 `[]`/缺失语义；设备草稿写回 `{params, config, duration}` 旧格式；运行时提交/恢复时 `measurements` 只取 11 个 `MeasurementSpec` 字段。
+- `measurements` 草稿初始来自已保存配置，**不等于**当前已生效 specs：界面分别显示并提示“未提交更改/已生效一致/校验错误”。“另存为…”前要求草稿校验通过；若尚未成功读取过配置，另存按钮禁用，因为导出的配置文档以已读取内容为基底（保留 `channels`、`feedback_workers` 与未知字段）。另存用浏览器保存对话框（`showSaveFilePicker`）选路径与名称写所选文件，**不写** `config/config.json`（默认用户配置）、不应用到设备/测量/反馈；取消或不支持该 API 时不写文件并给出回执；写入前经 `POST /api/config/load` 校验/规范化文档。导出文档的 `feedback_workers` 取自当前运行任务（`GET /api/feedback`，只取 `worker_id`/`measurement_key`/`pid_config`/`target`），所以反馈面板里改的 `device_id`/IP/端口/PID 与任务增删会进入导出文件；读取当前任务失败时沿用文档里的原列表并在回执注明。
+- 配置文档保留 `channels`、未知顶层字段、`params/config` 未知字段、测量行 `name/channel_name`/未知字段、读取到的 `feedback_workers` 显式 `[]`/缺失语义（另存为时该段改用当前运行任务）；设备草稿写回 `{params, config, duration}` 旧格式；运行时提交/恢复时 `measurements` 只取 11 个 `MeasurementSpec` 字段。
 - 显式恢复面板显示当前草稿将提交的测量条数与 `feedback_workers` 语义（任务数/显式 []/缺失（不创建）/未识别（原样））；按钮在草稿未读取、校验失败、已有写/pending 或恢复 pending 时禁用并说明；结果区分 `applied`、`feedback_failed`（partial：测量已生效/反馈未恢复）、`cancelled`、`measurement_*`、未知/拒绝；恢复只读刷新 state/feedback，不重读配置以免覆盖草稿。
 - 启动恢复由后端负责（`scope.main` 默认开启）；顶部显示恢复摘要，运行详情和配置页的 `restore-status`（`data-phase`/`data-source`/`data-restore-id`/`data-outcome`/`data-measurement-revision`/`data-known`/`data-polling`）显示阶段、来源、outcome、测量 revision 与轮询状态；`idle` 紧凑展示，终态/失败/取消给出对应说明，轮询耗尽有提示与“刷新恢复状态”；`applied` 只代表测量+反馈已提交，不代表 device 已应用或输出已放行。
 - 页面不读取、也不写保存文件中的真实目标来探测；启动恢复的真实目标只保持暂停，不创建 sender。
@@ -220,7 +222,7 @@ npm run smoke          # 或 node scripts/smoke.mjs [--headed] [--clean]
 ```
 
 - 自动寻找系统 Edge/Chrome（`C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe` 等；也可用 `SCOPE_BROWSER` 指定）。
-- 先屏蔽 `artdaq` 并安装 `scripts.run_offline_tests.offline_guard`，再以 `--mock --no-rpyc` 启动真实 `scope.main`，绑定 `127.0.0.1` 随机空闲端口；`USERPROFILE`/`HOME` 与 cwd 均指向系统临时目录，配置写入 `<临时>/home/.digital_scope/config.json`、日志写入 `<临时>/work/logs/`，不触碰真实用户配置、仓库 `logs/` 与项目默认配置。结束时只终止本脚本启动的后端进程（`proc.kill()`/`taskkill /PID`，仅用于临时 mock 实例）。
+- 先屏蔽 `artdaq` 并安装 `scripts.run_offline_tests.offline_guard`，再以 `--mock --no-rpyc` 启动真实 `scope.main`，绑定 `127.0.0.1` 随机空闲端口；`USERPROFILE`/`HOME`、cwd 与 `SCOPE_CONFIG_DIR` 均指向系统临时目录，配置写入 `<临时>/config/config.json`、日志写入 `<临时>/work/logs/`，不触碰仓库 `config/config.json`、仓库 `logs/` 与项目默认配置。结束时只终止本脚本启动的后端进程（`proc.kill()`/`taskkill /PID`，仅用于临时 mock 实例）。
 - 第二阶段脚本按新流程重写，分节覆盖：①启动只读与默认启动恢复（device 保持 stopped、无输出许可；真实目标 `w0` 暂停且不创建 sender；测量 revision/条数来自恢复）；②服务端 mock/未知模式访问提示（无写请求）；③设备 test（mock 不伪报）/retry（仅 `{}`）/故障 `incident_id` 去重/新 incident 再提示/504 未知不重试；④通道选择/重连/短时断连恢复/旧代次与错误来源过滤/null 断线；⑤完整测量（标量/Ratio/plateau/11 字段/校验失败不生效/选中 vs 定位/解锁拖动预览与数字单次提交/清空）；⑥平台告警 30 s 同 tag 去重与 30 s 后再次提示、旧 revision 不提示、反馈继续；⑦趋势累积/图例/换代清空与 revision 清理；⑧反馈真实 mock CRUD（新增无目标任务、PID、旧 `pid_revision` 冲突、PID 与目标之间插入另一客户端修改后的旧表单锁定与显式重读、目标改为回环 DAC 后核心暂停、人工确认 resume 仍暂停、`target=null`、暂停/恢复/移除）；⑨配置保存/回读/重启；⑩显式配置恢复（`[]` 只测量、有效批次先测量后反馈、`feedback_failed`、504 unknown 不重试、`cancelled`）；⑪1366×768 桌面/无障碍/无控制台异常。截图含 `01-initial-restored`、`02-device-test-fault`、`04-device-applied`、`05-channels`、`06-measure-applied`、`06b-trend`、`06d-plateau-alert`、`07b-feedback-target-paused`、`09b-explicit-restore-feedback`、`10-desktop` 等（以脚本当前实现为准）。
 - 桌面改版前的集成记录：**609 项断言、16 个 section、29 张截图，全部通过（exit 0）**；tests-p2 两次 87.90 s / 87.43 s，lead 最终复核在项目环境 84.45 s、既有全新无 Qt 临时 venv 86.16 s。调试中的失败均逐项定位：多数为脚本时序/选择器问题；lead 独立复核另发现并修复反馈刷新竞态（见“验证记录”与 [NOW](../doc/current/NOW.md)）。
 - 504 / 业务拒绝 / 取消 / plateau / 故障 / 旧 revision 等通过 Playwright `route` 或测试侧 WS 注入，仅影响浏览器侧，用于验证“失败/未知/旧快照不伪装、不过度显示、不自动重试”；未被拦截的请求全部打到真实 mock 后端。

@@ -32,6 +32,8 @@ logs/
 
 # Config snapshots
 # config/*.json
+# 现场用户配置备份（config/config.json 由后面的 config/*.json 规则忽略）
+config/config.json.bak
 
 # Test artifact
 test_hardware.py

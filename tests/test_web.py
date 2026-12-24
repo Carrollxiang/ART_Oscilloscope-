@@ -805,7 +805,7 @@ def test_websocket_handshake_requires_cookie_and_same_origin(tmp_path, monkeypat
     ("channels=-1", "invalid_channels"),
     ("channels=0,1&channels=2", "invalid_channels"),
     ("points=49", "invalid_points"),
-    ("points=2001", "invalid_points"),
+    ("points=12001", "invalid_points"),
     ("points=x", "invalid_points"),
     ("hz=0", "invalid_hz"),
     ("hz=11", "invalid_hz"),
@@ -825,6 +825,18 @@ def test_websocket_rejects_invalid_display_parameters(tmp_path, monkeypatch, que
             with pytest.raises(WebSocketDisconnect) as exc:
                 ws.receive_json()
             assert exc.value.code == 1008
+
+
+def test_websocket_accepts_per_channel_point_budget_total(tmp_path, monkeypatch):
+    """points 是可见通道共享的总预算：每路 3000 点 × 最多 4 路 = 12000 应被接受。"""
+    with web_env(tmp_path, monkeypatch) as env:
+        token = login(env.client)
+        with env.client.websocket_connect(
+            "/api/stream?channels=0,1,2,3&points=12000&hz=10",
+            headers=ws_headers(token),
+        ) as ws:
+            first = ws_recv(ws, 3)
+            assert first["type"] == "state"
 
 
 def test_websocket_initial_state_waveform_measurement_and_stale_filtering(tmp_path, monkeypatch):
@@ -1222,3 +1234,72 @@ def test_config_http_roundtrip_user_priority_fallback_unknown_fields_and_safe_er
         assert response.json()["error_code"] == "config_write_failed"
         assert env.user.read_bytes() == old_bytes
         assert env.store.backup_path.read_bytes() == before_backup
+
+
+def test_config_load_validates_document_without_writing_or_applying(tmp_path, monkeypatch):
+    """POST /api/config/load 只校验并回规范化副本：不写用户文件、不应用、不改既有来源。"""
+    with web_env(tmp_path, monkeypatch) as env:
+        token = login(env.client)
+        headers = auth_headers(token)
+
+        file_doc = legacy_document(
+            feedback_workers=[
+                {"worker_id": "w-file", "measurement_key": "signal",
+                 "pid_config": {"preset_value": 2.5, "max_error_ratio": 0.3},
+                 "target": None},
+            ],
+            file_flag="from-file",
+        )
+
+        # 与写请求相同的本地会话守卫：缺 token / 跨源都被拒绝，且不落盘。
+        response = env.client.post("/api/config/load", json={"config": file_doc})
+        assert response.status_code == 403
+        response = env.client.post(
+            "/api/config/load", json={"config": file_doc},
+            headers={**auth_headers(token), "Origin": "http://evil.example"},
+        )
+        assert response.status_code == 403
+        assert not env.user.exists()
+
+        # 有效文档：原样返回规范化副本，来源标记为 file（未保存），未知字段保留。
+        response = env.client.post("/api/config/load", json={"config": file_doc}, headers=headers)
+        assert response.status_code == 200, response.text
+        loaded = response.json()
+        assert loaded["ok"] is True and loaded["source"] == "file"
+        assert loaded["feedback_source"] == "file"
+        assert loaded["config"] == file_doc
+        assert not env.user.exists() and not env.user.parent.exists()
+
+        # 加载不改变已存配置：GET /api/config 仍按用户/项目默认解析。
+        body = env.client.get("/api/config").json()
+        assert body["source"] == "default" and body["config"] == env.default_doc
+
+        # 缺 feedback_workers 段：不回退用户/项目默认，只报告 none。
+        without_feedback = legacy_document()
+        without_feedback.pop("feedback_workers")
+        response = env.client.post(
+            "/api/config/load", json={"config": without_feedback}, headers=headers,
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["config"] == without_feedback
+        assert response.json()["feedback_source"] == "none"
+
+        # 无效文档与畸形请求：400，且不写任何文件。
+        for bad_body, expected_code in [
+            ({"config": {"channels": "bad"}}, "config_invalid"),
+            ({"config": {"measurements": [{"tag": "m", "channel": "zero"}]}}, "config_invalid"),
+            ({"config": ["not", "an", "object"]}, "config_invalid"),
+            ({}, "invalid_request"),
+            ({"config": file_doc, "extra": 1}, "invalid_request"),
+        ]:
+            response = env.client.post("/api/config/load", json=bad_body, headers=headers)
+            assert response.status_code == 400, (bad_body, response.text)
+            assert response.json()["error_code"] == expected_code
+            assert not env.user.exists()
+
+        # 校验通过同样不应用任何东西：设备未启动、测量版本未变、无 sender。
+        state = get_state(env.client)
+        assert state["device"]["state"] == "stopped"
+        assert state["device"]["config_revision"] == 0
+        assert state["measurement"]["revision"] == 0
+        env.sender.assert_not_called()

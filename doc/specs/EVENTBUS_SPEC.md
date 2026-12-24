@@ -155,7 +155,7 @@ Web 现行反馈入口（写操作全部经 `FeedbackControl`，不直接调用 
 
 恢复编排由 `ScopeApplication` 拥有，启动恢复与 `POST /api/config/restore` 共用同一实现，不依赖浏览器连接或新帧：
 
-- 启动恢复：`scope.main` 以 `restore_config_on_start=True` 构造并让 Web 共用同一 `SettingsStore`；`ScopeApplication` 构造默认 `False`（不读取真实 `~/.digital_scope`，供单测/嵌入调用方显式开启）。只恢复配置中的 `measurements` 与 `feedback_workers`，不应用 `device`、不打开设备、不等待帧；真实目标 worker 保持暂停、不创建 sender，直到本地操作员手动放行。
+- 启动恢复：`scope.main` 以 `restore_config_on_start=True` 构造并让 Web 共用同一 `SettingsStore`；`ScopeApplication` 构造默认 `False`（不读取真实用户配置，默认 `config/config.json`，供单测/嵌入调用方显式开启）。只恢复配置中的 `measurements` 与 `feedback_workers`，不应用 `device`、不打开设备、不等待帧；真实目标 worker 保持暂停、不创建 sender，直到本地操作员手动放行。
 - 显式恢复：`POST /api/config/restore` 请求体精确 `{config, restore_feedback}`；只恢复 `measurements` 与（`restore_feedback=true` 时）`feedback_workers`，不保存文件、不应用 `device`。
 - 顺序与失败：提交完整测量快照，只有 completion `applied` 且取得实际 `status.revision` 后才以该 revision 提交 `load_batch(expected_measurement_revision=实际 revision)`；测量失败、超时或取消不投递反馈并保留原 worker；反馈批次失败整批保留原 worker；`feedback_workers` 缺失时不提交批次、显式 `[]` 提交空批次；配置读取失败使恢复进入失败终态但服务继续运行。
 - 取消与并发：新的恢复或任一 Web 手动反馈写操作在恢复锁内取消“尚未投递反馈”的旧恢复，并保证检查与投递之间不被插入；已投递的批次不撤回，按 EventBus 顺序与 `expected_measurement_revision` 执行；旧恢复的取消或完成不覆盖新恢复状态与 worker；服务退出取消未完成恢复。每阶段恢复等待上限为 `ScopeApplication.restore_timeout_s`（默认 10 s），与 Web `action_timeout_s`（默认 10 s）为两层。HTTP 等待超时：反馈尚未投递时取消该恢复并返回 `outcome=unknown`、`error_code=wait_timeout`；已投递时只结束等待并返回未知，不撤回核心命令；超时/expired 不补投反馈。

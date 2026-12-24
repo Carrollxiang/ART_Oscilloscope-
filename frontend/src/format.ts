@@ -158,6 +158,8 @@ export function configSourceLabel(source: string): string {
       return '用户配置';
     case 'default':
       return '项目默认配置';
+    case 'file':
+      return '本地文件（未保存）';
     case 'missing':
       return '未找到配置文件';
     default:
@@ -171,6 +173,8 @@ export function feedbackSourceLabel(source: string): string {
       return '用户配置段';
     case 'default':
       return '项目默认段';
+    case 'file':
+      return '文件中的反馈段';
     case 'none':
       return '无反馈段';
     default:

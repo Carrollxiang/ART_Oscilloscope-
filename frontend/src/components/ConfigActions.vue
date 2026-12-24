@@ -1,14 +1,16 @@
 <script setup lang="ts">
 /**
- * 配置动作面板：保存/回读完整配置草稿。
- * 保存只写用户配置文件（不应用到设备/测量/反馈）；重新读取只回填草稿。
+ * 配置动作面板：另存为导出/回读完整配置草稿。
+ * 另存为经浏览器“另存为”对话框写用户选择的文件：不写服务默认用户配置、不应用到设备/测量/反馈；重新读取只回填草稿。
  * 明确保留 channels、未知字段与 feedback_workers 既有语义；不提供反馈编辑/真实输出操作。
  */
 import { computed } from 'vue';
 import { asRecord } from '../drafts';
 import { openTool } from '../workspace';
 import {
+  configImportBlockedReason,
   deviceValidation,
+  importConfigFile,
   measurementValidation,
   reloadConfig,
   restoreDraftMeasurementsAndFeedback,
@@ -60,13 +62,13 @@ const feedbackCount = computed(() => (Array.isArray(feedbackRaw.value) ? feedbac
 const feedbackConfigText = computed(() => {
   switch (feedbackKind.value) {
     case 'missing':
-      return '未提供反馈列表，保存时保持缺失。';
+      return '文件未提供反馈列表；另存为时若读取到当前运行任务会写入该段，读取失败时保持缺失。';
     case 'empty':
-      return '显式 []，保存时原样保留为空列表。';
+      return '文件为显式 []；另存为时改用当前运行任务，读取失败时原样保留 []。';
     case 'tasks':
-      return '含 ' + feedbackCount.value + ' 个任务，沿用文件中的参数。';
+      return '文件含 ' + feedbackCount.value + ' 个任务；另存为时改用当前运行任务。';
     default:
-      return 'feedback_workers 不是数组（未识别）：保存时原样保留，不做转换。';
+      return 'feedback_workers 不是数组（未识别）：另存时原样保留，不做转换。';
   }
 });
 
@@ -83,13 +85,13 @@ const draftsInvalid = computed(() => {
 
 const saveHint = computed(() => {
   if (!scope.draftsReady) return '草稿正在读取初始化…';
-  if (pending.value) return '上一次保存仍在等待回执…';
+  if (pending.value) return '上一次另存为仍在等待回执…';
   if (scope.configLoading) return '正在读取配置…';
   if (!scope.configLoadedOnce || scope.rawConfig === null) {
-    return '尚未成功读取配置：为避免覆盖未知的现有配置，请先成功“重新读取配置”后再保存。';
+    return '尚未成功读取配置：另存为以已读取的配置文档为基底，请先成功“重新读取配置”。';
   }
   if (draftsInvalid.value.length > 0) {
-    return `草稿校验未通过（${draftsInvalid.value.join('、')}），请先修正后再保存。`;
+    return `草稿校验未通过（${draftsInvalid.value.join('、')}），请先修正后再另存为。`;
   }
   return '';
 });
@@ -100,7 +102,7 @@ const restoreHint = computed(() => {
   if (!scope.draftsReady) return '草稿正在读取初始化…';
   if (restorePending.value) return '上一次“应用当前草稿的测量与反馈”仍在等待回执…';
   if (scope.configLoading) return '正在读取配置…';
-  if (pending.value) return '配置保存仍在等待回执…';
+  if (pending.value) return '另存为仍在等待回执…';
   if (scope.measurementFeedback.phase === 'pending') return '测量提交仍在等待回执…';
   if (scope.feedbackCommand.phase === 'pending') return '反馈命令仍在等待回执…';
   if (!scope.configLoadedOnce || scope.rawConfig === null) {
@@ -166,9 +168,11 @@ function restoreFeedbackText(): string {
 const phaseLabel = computed(() => {
   switch (feedback.value.phase) {
     case 'pending':
-      return '正在保存';
+      return '正在另存为';
     case 'saved':
-      return '草稿已保存';
+      return '已另存为';
+    case 'canceled':
+      return '已取消';
     case 'reloaded':
       return '已重新读取';
     case 'failed':
@@ -179,6 +183,66 @@ const phaseLabel = computed(() => {
       return '';
   }
 });
+
+// 从本机 JSON 文件加载完整配置并自动应用：设备 → 测量 → 反馈。
+const importState = computed(() => scope.configImport);
+const importBusy = computed(() =>
+  ['reading', 'validating', 'applying_device', 'applying_restore'].includes(importState.value.phase),
+);
+const importHint = computed(() => configImportBlockedReason());
+const importPhaseLabel = computed(() => {
+  switch (importState.value.phase) {
+    case 'reading':
+      return '读取文件';
+    case 'validating':
+      return '校验配置';
+    case 'applying_device':
+      return '应用设备';
+    case 'applying_restore':
+      return '应用测量与反馈';
+    case 'applied':
+      return '已应用';
+    case 'partial':
+      return '测量已生效 · 反馈未恢复';
+    case 'failed':
+      return '未生效';
+    case 'unknown':
+      return '结果未知';
+    default:
+      return '';
+  }
+});
+const importClass = computed(() => {
+  switch (importState.value.phase) {
+    case 'reading':
+    case 'validating':
+    case 'applying_device':
+    case 'applying_restore':
+      return 'pending';
+    case 'applied':
+      return 'applied';
+    case 'partial':
+      return 'partial';
+    case 'unknown':
+      return 'unknown';
+    case 'failed':
+      return 'failed';
+    default:
+      return 'idle';
+  }
+});
+const importApplied = computed(() =>
+  ['applying_restore', 'applied', 'partial'].includes(importState.value.phase),
+);
+
+async function onImportFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement | null;
+  const file = input?.files?.[0] ?? null;
+  // 清空选择，允许连续加载同一个文件；文件内容已在 file 对象中。
+  if (input) input.value = '';
+  if (!file || importHint.value) return;
+  await importConfigFile(file);
+}
 
 async function onSave(): Promise<void> {
   if (!canSave.value) return;
@@ -223,7 +287,7 @@ const fileWorkers = computed(() => {
         <span class="quiet" data-testid="config-loaded-at">读取于 {{ formatDateTime(scope.configLoadedAt) }}</span>
       </header>
       <div class="scroll-pane file-draft" data-testid="config-draft-summary">
-        <div class="section-line"><h3>将写入的草稿</h3></div>
+        <div class="section-line"><h3>将另存的草稿</h3></div>
         <div class="file-row">
           <strong>设备</strong>
           <div>{{ scope.deviceDraft.params.device_name || '—' }} · {{ scope.deviceDraft.params.ai_channels || '—' }}
@@ -246,7 +310,7 @@ const fileWorkers = computed(() => {
           </div>
           <button class="inline-key" @click="openTool('feedback')">查看运行任务 ↗</button>
         </div>
-        <p data-testid="config-feedback-note" class="file-note">反馈任务管理里的增删与参数修改只作用于运行任务。保存时沿用配置里的反馈列表，文件中的 PID 和目标不会被运行值覆盖。</p>
+        <p data-testid="config-feedback-note" class="file-note">反馈任务管理里的增删与参数修改只作用于运行任务，不会改写这里显示的文件内容。另存为时 <code>feedback_workers</code> 取自当前运行任务（含面板里改过的目标 device_id/IP/端口、PID 与任务增删）；只有读取当前运行任务失败时才沿用文件里的列表。</p>
         <div class="section-line">
           <h3>保留的文件内容</h3>
           <span class="quiet" data-testid="config-top-keys">{{ topLevelKeys.length }} 个顶层字段</span>
@@ -256,8 +320,8 @@ const fileWorkers = computed(() => {
           <dt>额外字段</dt><dd class="mono" data-testid="config-extra-keys">{{ otherKeys.join(' · ') || '无' }}</dd>
           <dt>全部字段</dt><dd class="mono" data-testid="config-top-keys-list">{{ topLevelKeys.join(' · ') || '—' }}</dd>
         </dl>
-        <p v-if="sourceRaw === 'missing'" class="warn-box" data-testid="config-missing-notice">未找到配置文件。保存将用当前草稿创建用户配置。</p>
-        <p v-else-if="sourceRaw === 'unread' && !scope.configLoading" class="warn-box" data-testid="config-unread-notice">尚未读到配置。重新读取成功后才可保存。</p>
+        <p v-if="sourceRaw === 'missing'" class="warn-box" data-testid="config-missing-notice">未找到服务端配置文件。另存为只导出当前草稿文件，不创建也不改写默认用户配置。</p>
+        <p v-else-if="sourceRaw === 'unread' && !scope.configLoading" class="warn-box" data-testid="config-unread-notice">尚未读到配置。重新读取成功后才可另存为。</p>
       </div>
       <div
         v-show="feedback.phase !== 'idle'" class="result-box"
@@ -270,7 +334,7 @@ const fileWorkers = computed(() => {
           <div class="result-head">
             <span class="result-badge">{{ phaseLabel }}</span>
             <span v-if="feedback.phase === 'pending'" class="result-meta mono" data-testid="config-pending-request">
-              请求 #{{ feedback.localRequestId }} · 等待保存回执…
+              请求 #{{ feedback.localRequestId }} · 等待校验与写入…
             </span>
             <span v-else class="result-meta mono">
               <template v-if="feedback.source">来源 {{ feedback.source }}</template>
@@ -284,11 +348,45 @@ const fileWorkers = computed(() => {
         <p v-else-if="feedback.phase === 'reloaded'" class="result-note">已回填设备与测量草稿，未自动应用。</p>
         <p v-else-if="feedback.phase === 'failed' || feedback.phase === 'unknown'" class="result-note">保留了本页草稿，未自动重试。请核对文件内容。</p>
       </div>
+      <div
+        v-show="importState.phase !== 'idle'"
+        class="result-box"
+        :class="`result-${importClass}`"
+        data-testid="config-import-status"
+        :data-phase="importState.phase"
+        role="status"
+        aria-live="polite"
+      >
+        <div class="result-head">
+          <span class="result-badge">{{ importPhaseLabel }}</span>
+          <span class="result-meta mono" data-testid="config-import-file-name">{{ importState.fileName }}</span>
+        </div>
+        <p class="result-message" data-testid="config-import-message">{{ importState.message }}</p>
+        <p v-if="importApplied" class="result-note">
+          自动应用顺序：设备 → 测量 → 反馈。真实反馈目标保持暂停，需人工放行；用户配置文件不会被改写。
+        </p>
+      </div>
       <footer class="pane-foot">
         <span data-testid="config-save-hint" :class="{ warning: saveHint }">{{ saveHint || '重读会替换当前设备与测量草稿' }}</span>
         <span class="grow"></span>
+        <label
+          class="key file-key"
+          :class="{ blocked: importHint !== '' }"
+          data-testid="config-import"
+          :title="importHint || '选择本机 JSON 配置：替换草稿后自动应用设备、测量与反馈'"
+        >
+          {{ importBusy ? '正在加载并应用…' : '从文件加载并应用' }}
+          <input
+            class="sr-only"
+            type="file"
+            accept=".json,application/json"
+            data-testid="config-import-file"
+            :disabled="importHint !== ''"
+            @change="onImportFile"
+          />
+        </label>
         <button class="key" data-testid="config-reload" :disabled="!canReload" @click="onReload">{{ scope.configLoading ? '读取中…' : '重新读取配置' }}</button>
-        <button class="key locate-key" data-testid="config-save" :disabled="!canSave" @click="onSave">{{ pending ? '保存中…' : '保存配置草稿' }}</button>
+        <button class="key locate-key" data-testid="config-save" :disabled="!canSave" @click="onSave">{{ pending ? '另存中…' : '另存为…' }}</button>
       </footer>
     </article>
 

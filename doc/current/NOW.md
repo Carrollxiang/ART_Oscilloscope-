@@ -4,7 +4,7 @@ status: active
 scope: project.current-state
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-23"
+last_verified: "2026-12-24"
 applies_to: codex/vue working tree (ScopeApplication + Starlette Web + Vue, Qt removed); second stage, desktop revisions and first-version measurement history/read-only replay; offline/TestClient/build/real-browser mock evidence; stage 2 integrated and verified
 source: project-maintained
 source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
@@ -13,6 +13,72 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 # 当前项目状态
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md)、[EventBus 规范](../specs/EVENTBUS_SPEC.md) 及 [历史记录规范](../specs/HISTORY_SPEC.md) 为准。
+
+## 2026-12-24 另存为的 `feedback_workers` 改为当前运行任务（工作树）
+
+现场反馈：在反馈面板改了 worker 的 device 后再“另存为”，导出文件的 worker 配置完全没变。原因：`buildConfigDoc` 直接沿用读取时的 `rawConfig.feedback_workers`，而反馈面板的编辑经 `FeedbackControl` 只作用于运行任务、不回写配置草稿（此前文档如此约定）。按用户裁定改为“另存为取当前运行时 worker 配置；读取当前任务失败仍继续另存、沿用文档原值”。
+
+- `frontend/src/store.ts`：新增 `feedbackWorkersDocumentFromRuntime()` 与 `readRuntimeFeedbackWorkers()`；`saveConfig()` 在构造文档后读取 `GET /api/feedback`，把 `feedback_workers` 重建为 `worker_id`/`measurement_key`/`pid_config`/`target` 四项（剔除 `status` 与 `pid_revision`），因此面板改的 `device_id`/IP/端口、PID 与任务增删都会进入导出文件；读取失败或形状不符时继续另存并沿用文档原列表。成功回执注明 `feedback_workers` 来源与任务数。
+- `frontend/src/components/ConfigActions.vue`：反馈段说明与 `feedbackConfigText` 改为“文件内容 + 另存为改用当前运行任务”，避免面板文案与导出语义矛盾。
+- `frontend/scripts/smoke.mjs`：第 4 节另存前用页面上下文 `PUT /api/feedback/workers/w0/target` 把 w0 的 `device_id` 改成 2114（文件原值 2113），断言导出文件写入 2114、只含 4 个配置态字段、与 `GET /api/feedback` 的 `pid_config`/`target`/`measurement_key` 一致；再次另存为时忽略文件里的显式 `[]` 仍导出运行任务；启动恢复用的默认用户配置改由外部写入含显式 `[]` 的配置。新增键顺序无关比较 `canonicalText`（首轮因 `target`/`pid_config` 键顺序不同误报失败，修正后通过）。
+- 重新构建并同步 `frontend/dist`（`index-B08W2Z1a.js`、`index-j2NbuOp4.js`、`index-BqZrsygw.css`）；文档同步 `doc/guides/ENVIRONMENT.md`、`doc/project/ARCHITECTURE.md`、`frontend/README.md`。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 类型检查与构建 | `npm --prefix frontend run build`（含 `vue-tsc --noEmit`）exit 0，60 个模块，2.19 s。 |
+| 浏览器 smoke | `node frontend/scripts/smoke.mjs`（真实 Edge + 隔离 mock 后端、临时 `USERPROFILE`/cwd/`SCOPE_CONFIG_DIR`）整跑通过，**660 项断言**，exit 0，无 pageerror/控制台错误。 |
+
+未运行 Python 定向/全量回归（后端未改）；未连接实机或真实反馈目标。导出文件的 `feedback_workers` 现在来自运行任务，若面板里增删/改过任务，导出文件会与磁盘上的配置文件不同（本次裁定后的预期语义）。
+
+## 2026-12-24 默认配置目录改为仓库 `config/`（不再落到 C 盘用户目录）（工作树）
+
+按现场要求，默认读取/保存的用户配置从 `~/.digital_scope/config.json` 改为与 `scope/` 同级的仓库 `config/`：
+
+- `scope/config/settings.py`：`ConfigManager._default_dir` 改为仓库根 `config/`（`Path(__file__).resolve().parents[2] / "config"`），`_project_default_path` 仍为 `config/default_config.json`；新增 `ConfigManager.ENV_CONFIG_DIR = "SCOPE_CONFIG_DIR"` 与 `default_dir()`，`default_filepath()` 据此解析，使测试/浏览器回归/演示能把用户配置目录隔离到临时目录（项目默认路径不随覆盖改变）。默认用户草稿为 `config/config.json`、备份为 `config/config.json.bak`。历史记录默认目录仍为 `~/.digital_scope/history`，本次未改。
+- `frontend/scripts/smoke.mjs`：以 `SCOPE_CONFIG_DIR=<临时>/config` 隔离默认配置目录（`configPath` 改为 `<临时>/config/config.json`），并新增“默认配置目录也在系统临时目录”的隔离断言；`tests/test_history_viewer.py` 两个子进程用例改用 `SCOPE_CONFIG_DIR` 注入临时配置目录，不再依赖临时 `HOME` 派生配置路径。
+- `.gitignore` 增加 `config/config.json`、`config/config.json.bak`（现场用户配置不是仓库资产）。
+- 文档同步：`AGENTS.md`、`doc/guides/ENVIRONMENT.md`、`doc/guides/ART_ACCEPTANCE.md`、`doc/project/ARCHITECTURE.md`、`doc/project/VUE_MIGRATION_PLAN.md`、`doc/specs/EVENTBUS_SPEC.md`、`doc/specs/FEEDBACK_SPEC.md`、`frontend/README.md`，`scope/application.py` 两处注释。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| Python 定向回归 | `--group` 外的定向文件：`tests/test_config_manager.py tests/test_application.py` → **27 passed in 4.11s**；`tests/test_history_viewer.py` → **72 passed in 11.09s**；`tests/test_history_integration.py tests/test_web.py tests/test_phase2_web.py` → **57 passed in 22.60s**（均用离线运行器与临时路径，未写仓库 `config/config.json`）。 |
+| 浏览器 smoke | `node frontend/scripts/smoke.mjs`（真实 Edge + 隔离 mock 后端、临时 `USERPROFILE`/cwd/`SCOPE_CONFIG_DIR`、随机回环端口）整跑通过，**656 项断言**，exit 0，无 pageerror/控制台错误；临时用户配置落在 `<临时>/config/config.json`，仓库 `config/` 下未生成 `config.json`。 |
+
+未跑 Python 全量回归（按用户要求只做定向）；未连接实机或真实反馈目标。默认目录改变后，第一次用产品入口启动会在仓库 `config/` 下寻找 `config.json`（不存在时回退 `config/default_config.json`），现场如需沿用原 `~/.digital_scope/config.json` 需复制到仓库 `config/config.json`。
+
+## 2026-12-24 配置保存改为“另存为…”（浏览器保存对话框，不再写默认用户配置）（工作树）
+
+基线同上（`c1467b2a60d75920c15f7321117e0a32cb629f6c` 上的未提交工作树）。旧「保存配置草稿」只把草稿写进 `~/.digital_scope/config.json`，页面无法把当前草稿存到自选路径（例如证据目录或另一份备份）。按用户裁定（保存改为另存为弹窗、不再写默认配置；实现用浏览器 File System Access API）改动：
+
+- `frontend/src/store.ts`：`saveConfig()` 不再 `PUT /api/config`，改为在点击手势内调用 `window.showSaveFilePicker`（默认文件名 `config-<YYYYMMDD-HHMMSS>.json`）→ 沿用 `deviceValidation`/`measurementValidation` 与“已成功读取配置”前置校验 → `POST /api/config/load` 做文档边界校验/规范化（不写盘、不应用）→ 按与 `SettingsStore` 相同格式（UTF-8、2 空格缩进、末尾换行）写入所选文件。取消对话框写入 `configFeedback.phase="canceled"` 回执；浏览器不支持、校验被拒、写入失败分别明确提示，均不写文件、不静默回退默认配置、不自动重试；另存结果不更新 `rawConfig`/`configSource`（未改服务端配置）。删除仅被旧保存路径使用的 `canonicalJson`。
+- 删除前端不再使用的 `putConfig`（`frontend/src/api.ts`）与 `PutConfigPayload`（`frontend/src/types.ts`）；重新构建后产物 hash 不变（`index-DowwGVWH.js`），说明该删除不改变页面行为。
+- `frontend/env.d.ts` 新增 `showSaveFilePicker` 的最小类型声明；`frontend/src/components/ConfigActions.vue` 按钮改为「另存为…」（`config-save` 保留），回执、提示与面板说明同步为另存语义，`phaseLabel` 增加「已取消」。
+- 后端 `PUT /api/config` 与 `SettingsStore.save` 保留（默认用户配置写入能力、既有 HTTP 契约与测试仍使用），页面不再调用；启动恢复仍读 `~/.digital_scope/config.json`，另存的文件需用「从文件加载并应用」或人工放到用户配置位置。
+- `frontend/scripts/smoke.mjs` 注入 `showSaveFilePicker` 替身（真实对话框需要用户手势与原生窗口，无法自动化）：验证另存为只发一次 `POST /api/config/load`、不发 `PUT /api/config`、不创建临时 HOME 下的默认用户配置、写入内容与回执、取消分支不写文件；后续「重新读取 / 未知字段 / 启动恢复」沿用显式落位的用户配置继续验证。整包重新构建并同步 `frontend/dist`（`index-DowwGVWH.js`、`index-j2NbuOp4.js`、`index-BqZrsygw.css`）。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 类型检查与构建 | `npm --prefix frontend run build`（含 `vue-tsc --noEmit`）exit 0，60 个模块，2.33 s；`frontend/dist/index.html` 引用 `index-DowwGVWH.js`/`index-j2NbuOp4.js`/`index-BqZrsygw.css`。 |
+| 浏览器 smoke | `node frontend/scripts/smoke.mjs`（真实 Edge + 隔离 mock 后端、临时 `USERPROFILE`/workdir、随机回环端口）整跑通过，**656 项断言**，exit 0，无 pageerror/控制台错误。 |
+
+未运行 Python 定向/全量回归（后端未改动）；真实浏览器原生保存对话框未做人工点选验证（smoke 用替身），现场另存路径的写文件未做实机验证。
+
+## 2026-12-24 配置文件面板新增「从文件加载并应用」（工作树）
+
+基线同上（`c1467b2a60d75920c15f7321117e0a32cb629f6c` 上的未提交工作树）。此前配置面板只有固定读写用户/项目默认文件的「重新读取配置」「保存配置草稿」，页面无法选用任意配置文件，`config/` 下的历史备份只能手工覆盖用户文件。改动：
+
+- `scope/web.py` 新增 `POST /api/config/load`（写守卫：本地会话 cookie + `X-Scope-Token` + 同源 `Origin`）：请求体 `{config}` 走既有 `validate_config_document`，返回 `{ok, source:"file", feedback_source:"file|none", config}` 规范化副本；不写文件、不读服务端路径、不应用设备/测量/反馈。缺 `feedback_workers` 时 `feedback_source="none"`，不回退用户/项目默认段。
+- `frontend/src/store.ts` 新增 `configImport` 状态、`configImportBlockedReason()`（按钮禁用与执行前检查的单一来源）与 `importConfigFile(file)`：读文件（>1 MB 直接拒绝）→ `POST /api/config/load` → 整体替换 `rawConfig`/设备草稿/测量草稿（来源显示「本地文件（未保存）」）→ 自动 `POST /api/device/apply` → 设备 `applied` 后才 `POST /api/config/restore`；文件缺 `device`/`measurements` 段时不自动应用（草稿会退化为内置默认设备或空测量列表，只回填并提示）；任一步失败/未知即停止后续步骤且不自动重试；不写用户配置文件；真实反馈目标沿用 restore 语义保持暂停，需人工放行。
+- `frontend/src/components/ConfigActions.vue` 增加「从文件加载并应用」（`config-import` / `config-import-file`）与分阶段回执（`config-import-status`，`data-phase=reading|validating|applying_device|applying_restore|applied|partial|failed|unknown`）；`frontend/src/format.ts` 增加 `file` 来源标签；`frontend/src/tools.css` 只加 label 按钮的可点/禁用样式。
+- 重新构建并整包同步 `frontend/dist`（`index-DT7ioNJd.js`、`index-j2NbuOp4.js`、`index-BqZrsygw.css`），`tests/test_web.py` 新增 `test_config_load_validates_document_without_writing_or_applying`，`frontend/scripts/smoke.mjs` 新增导入流程断言（顺序、来源、不写用户文件、代次/测量版本推进、反馈保持暂停、缺 `device` 段不自动应用）。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 类型检查与构建 | `npm --prefix frontend run build`（含 `vue-tsc --noEmit`）exit 0，60 个模块，2.04 s；`frontend/dist/index.html` 引用的 3 个产物与目录内容一致。 |
+| Python 定向回归 | `python -X utf8 -m scripts.run_offline_tests --group web`：**45 passed in 9.31s**（含新增用例）；相邻 `--group phase2`：**34 passed in 16.54s**。 |
+| 浏览器 smoke | `node frontend/scripts/smoke.mjs`（真实 Edge + 隔离 mock 后端、临时 `USERPROFILE`/workdir、随机回环端口）整跑通过，**650 项断言**，exit 0，无 pageerror/控制台错误；导入段验证 `POST /api/config/load → POST /api/device/apply → POST /api/config/restore` 顺序、来源 `file`、用户配置文件字节不变。 |
+
+仅离线 mock 浏览器验证，未运行 Python 全量回归，未连接实机或真实反馈目标；`POST /api/config/load` 的实机/现场影响与 `--mock` 外行为未做实物验证。
 
 ## 2026-12-23 反馈任务管理回执框可关闭、成功回执自动收起（工作树）
 
