@@ -489,6 +489,59 @@ class TestErrorProtection:
         await w.process(0.1)          # 误差比 ~97%, 但保护禁用 → 发送
         assert len(calls) == 1
 
+    async def test_targetless_worker_skips_guard_entirely(self, caplog):
+        """无目标(仅测试) worker 不发送任何输出 → 不做单帧误差保护, 也不告警"""
+        import logging
+        w = FeedbackWorker(FeedbackConfig(
+            worker_id="ep5", measurement_key="m1",
+            pid_config=PidConfig(preset_value=3.3, max_error_ratio=0.30),
+        ))
+        assert w.target is None
+        await w.start()
+        with caplog.at_level(logging.WARNING, logger="scope.io.feedback_worker"):
+            for _ in range(20):
+                await w.process(0.5)      # 误差比 ~85%, 有目标时会被保护
+        assert w.frames_skipped == 0, "无目标不应累计跳过帧"
+        assert w.frames_processed == 20, "无目标仍应逐帧计算 PID 并刷新读数"
+        assert w.last_value == 0.5
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING], (
+            "无目标不应打印单帧误差保护告警"
+        )
+
+    async def test_repeated_guard_warnings_are_rate_limited(self, caplog):
+        """有目标连续超限: 首次立即告警, 之后按时间间隔汇总, 不逐帧刷屏"""
+        import logging
+        from scope.io.feedback_worker import Ad9910Target
+        w = FeedbackWorker(FeedbackConfig(
+            worker_id="ep6", measurement_key="m1",
+            pid_config=PidConfig(preset_value=3.3, max_error_ratio=0.30),
+            target=Ad9910Target(ip="127.0.0.1", port=1),
+        ))
+        await w.start()
+        calls = []
+        async def ok_send(delta):
+            calls.append(delta)
+            return True
+        w._sender = self._make_sender(ok_send)
+
+        with caplog.at_level(logging.INFO, logger="scope.io.feedback_worker"):
+            for _ in range(50):
+                await w.process(0.5)      # 连续超限帧
+        assert w.frames_skipped == 50 and len(calls) == 0
+        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1, "持续超限不应逐帧刷屏"
+        assert "累计跳过 1" in warnings[0].getMessage()
+        assert w._guard_suppressed == 49
+
+        # 恢复正常帧: 输出一条汇总 INFO, 并复位限流状态
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="scope.io.feedback_worker"):
+            await w.process(3.0)
+        assert len(calls) == 1
+        infos = [r for r in caplog.records if r.levelno == logging.INFO]
+        assert any("另有 49 帧被跳过" in r.getMessage() for r in infos)
+        assert w._guard_suppressed == 0 and w._guard_logged_at == 0.0
+
 
 class TestErrorTrend:
     """误差趋势检测: 每 trend_window 次反馈, 末误差 > 首误差 → 暂停"""

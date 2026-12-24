@@ -14,6 +14,19 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md)、[EventBus 规范](../specs/EVENTBUS_SPEC.md) 及 [历史记录规范](../specs/HISTORY_SPEC.md) 为准。
 
+## 2026-12-23 反馈单帧误差保护：无目标任务不启用、告警限流（工作树）
+
+基线为 `codex/vue` 的 `c1467b2a60d75920c15f7321117e0a32cb629f6c` 上的未提交工作树。原实现中单帧误差保护在判断发送目标之前执行，`target` 为空（前端「无目标 · 仅测试」，不产生任何真实输出）的 worker 每帧都会累加 `frames_skipped` 并打印 WARNING，控制台与批处理脚本被刷屏。改动：
+
+- `scope/io/feedback_worker.py`：保护仅在存在发送目标时执行；无目标仍照常计算 PID、刷新读数，不跳帧、不累计 `frames_skipped`、不告警。有目标时告警首次立即打印，持续超限按 5 秒间隔汇总并附期间被限流次数，恢复正常计算补一条 INFO 汇总；不影响跳帧计数、趋势保护与输出许可判断。
+- 同步[反馈规范](../specs/FEEDBACK_SPEC.md#保护)中该条契约；`tests/test_feedback_worker.py` 新增无目标不触发保护/不告警与有目标连续超限限流两项定向回归。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 离线定向回归 | 项目离线运行器 `tests/test_feedback_worker.py tests/test_feedback_setpoint.py`：61 passed，0.77 s；`tests/test_feedback_safety.py tests/test_pid_controller.py`：40 passed，1.25 s。 |
+
+仅离线定向验证，未运行全量回归，未连接实机或真实反馈目标。
+
 ## 2026-12-23 波形诊断读数栏（工作树）
 
 基线为 `codex/vue` 的 `bac774cbb5587532079ce2076b6e39bd28709ba1`，包含此前未提交的历史回放与 30 路演示。波形诊断和测量编辑共用的[读数栏](../../frontend/src/components/WaveformCanvas.vue)将通道、时间、电压与清除键分列。单点和区间各自预留宽度，普通读数保留尾零，小电压沿用原精度或科学计数法。未改动显示点选择、测量计算、反馈或服务接口。

@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 # 占用 executor 线程 (建连失败最坏 ~18s)。
 RETRY_COOLDOWN_S: float = 5.0
 
+# 单帧误差保护告警的最小间隔: 持续超限时按该间隔汇总告警, 避免逐帧刷日志。
+GUARD_LOG_INTERVAL_S: float = 5.0
+
 
 def normalize_setpoint(value) -> float:
     if isinstance(value, bool) or not isinstance(value, Real):
@@ -152,6 +155,8 @@ class FeedbackWorker:
         self._last_error: Optional[float] = None
         self._frames_processed: int = 0
         self._frames_skipped: int = 0       # 单帧误差保护跳过的帧数
+        self._guard_logged_at: float = 0.0   # 上次单帧误差保护告警时间 (monotonic, 0=未告警)
+        self._guard_suppressed: int = 0      # 两次告警之间被限流抑制的条数
         self._first_send_logged: bool = False
         self._processing: bool = False          # 上一帧发送未完成时跳过本帧
         self._pid_revision = pid_revision
@@ -358,6 +363,8 @@ class FeedbackWorker:
         self._sender_error = ""
         self._first_send_logged = False
         self._frames_skipped = 0
+        self._guard_logged_at = 0.0
+        self._guard_suppressed = 0
         self._arm(require_resume=require_resume)
         logger.info('FeedbackWorker "%s" started (%s)', self.worker_id, self.status.value)
 
@@ -507,17 +514,16 @@ class FeedbackWorker:
             # ── 功能1: 单帧大幅误差保护 ──
             # 示波器偶发卡顿会产生单帧错误测量值; |error|/|preset| 超过
             # 阈值时跳过该帧不发送, 避免参数大幅跳跃 (preset=0 时跳过保护)。
-            if pid_cfg.max_error_ratio > 0 and abs(pid_cfg.preset_value) > 1e-9:
+            # 只保护真正发往目标的参数: 无目标(仅测试) worker 不产生输出,
+            # 跳帧没有保护对象, 只应照常计算 PID 并刷新读数。
+            if (self._target is not None and pid_cfg.max_error_ratio > 0
+                    and abs(pid_cfg.preset_value) > 1e-9):
                 ratio = abs(self._last_error) / abs(pid_cfg.preset_value)
                 if ratio > pid_cfg.max_error_ratio:
                     self._frames_skipped += 1
-                    logger.warning(
-                        'Worker "%s" 单帧误差保护: |误差|/|目标| = %.0f%% > %.0f%%, '
-                        '跳过该帧 (累计跳过 %d)',
-                        self.worker_id, ratio * 100, pid_cfg.max_error_ratio * 100,
-                        self._frames_skipped,
-                    )
+                    self._log_error_guard(ratio, pid_cfg.max_error_ratio)
                     return
+            self._clear_error_guard_log()
 
             delta = self._pid.step(value)
             self._frames_processed += 1
@@ -572,6 +578,32 @@ class FeedbackWorker:
             logger.debug('Worker "%s" delta=%+.6f → %s %s:%d',
                          self.worker_id, delta, name, target.ip, target.port)
         return True
+
+    def _log_error_guard(self, ratio: float, limit: float) -> None:
+        """单帧误差保护告警: 首次立即打印, 持续超限时按间隔汇总, 不逐帧刷屏。"""
+        now = time.monotonic()
+        if self._guard_logged_at > 0.0 and now - self._guard_logged_at < GUARD_LOG_INTERVAL_S:
+            self._guard_suppressed += 1
+            return
+        suppressed, self._guard_suppressed = self._guard_suppressed, 0
+        self._guard_logged_at = now
+        logger.warning(
+            'Worker "%s" 单帧误差保护: |误差|/|目标| = %.0f%% > %.0f%%, '
+            '跳过该帧 (累计跳过 %d, 上次告警后另有 %d 次%s)',
+            self.worker_id, ratio * 100, limit * 100,
+            self._frames_skipped, suppressed,
+            "已超限但未重复打印" if suppressed else "超限",
+        )
+
+    def _clear_error_guard_log(self) -> None:
+        """恢复正常计算后复位限流状态; 有被抑制的帧时汇总一条 INFO。"""
+        suppressed, self._guard_suppressed = self._guard_suppressed, 0
+        self._guard_logged_at = 0.0
+        if suppressed:
+            logger.info(
+                'Worker "%s" 单帧误差保护已恢复: 限流期间另有 %d 帧被跳过, 累计 %d',
+                self.worker_id, suppressed, self._frames_skipped,
+            )
 
     def _check_error_trend(self, sent_error):
         """
