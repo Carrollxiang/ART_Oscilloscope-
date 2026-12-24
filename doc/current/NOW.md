@@ -14,6 +14,21 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md)、[EventBus 规范](../specs/EVENTBUS_SPEC.md) 及 [历史记录规范](../specs/HISTORY_SPEC.md) 为准。
 
+## 2026-12-23 反馈任务管理回执框可关闭、成功回执自动收起（工作树）
+
+基线同上（`c1467b2a60d75920c15f7321117e0a32cb629f6c` 上的未提交工作树）。反馈面板底部的命令回执框（`feedback-command-result`）在终态后一直常驻，`tool-pane > .result-box` 最多占面板底部 24% 高度，挤压编辑/卡片区域。改动：
+
+- `frontend/src/store.ts` 新增 `dismissFeedbackCommand()`（`pending` 期间拒绝清除，避免隐藏进行中的请求）；`frontend/src/components/FeedbackPanel.vue` 在回执头加「关闭」按钮（`feedback-command-dismiss`，等待回执时禁用），`ok` 回执 8 s 后自动收起，`failed`/`unknown` 保留到手动关闭或下一次操作；`frontend/src/tools.css` 只加关闭按钮右对齐样式，未改布局高度语义。
+- 收起只清显示：`state.feedback`、输出许可、已重读的编辑数据与安全提示语义不变。
+- 重新构建并整包同步 `frontend/dist`（`index-KeLrCtSb.js`、`index-BhvsFYr1.css`），`frontend/README.md` 补充回执收起语义与 testid，`frontend/scripts/smoke.mjs` 新增手动关闭与延迟自动收起共 5 项断言。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 类型检查与构建 | `npm --prefix frontend run build`（含 `vue-tsc --noEmit`）exit 0，60 个模块，2.40 s；`frontend/dist/index.html` 与 4 个产物文件逐一核对一致。 |
+| 浏览器 smoke | `node frontend/scripts/smoke.mjs`（真实 Edge + 隔离 mock 后端、临时 `USERPROFILE`/workdir、随机回环端口）两次整跑：改动前 632 项断言，加入新断言后 637 项断言全部通过，exit 0，无 pageerror/控制台错误。 |
+
+仅离线 mock 浏览器验证，未运行 Python 全量回归，未连接实机或真实反馈目标。
+
 ## 2026-12-23 反馈单帧误差保护：无目标任务不启用、告警限流（工作树）
 
 基线为 `codex/vue` 的 `c1467b2a60d75920c15f7321117e0a32cb629f6c` 上的未提交工作树。原实现中单帧误差保护在判断发送目标之前执行，`target` 为空（前端「无目标 · 仅测试」，不产生任何真实输出）的 worker 每帧都会累加 `frames_skipped` 并打印 WARNING，控制台与批处理脚本被刷屏。改动：

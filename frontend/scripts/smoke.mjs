@@ -1353,6 +1353,15 @@ async function main() {
   check((await page.getByTestId('feedback-command-result').innerText()).includes('w1 已创建'), '新增成功回执明确说明由核心决定是否运行');
   check(await page.getByTestId('feedback-worker-w1').getAttribute('aria-pressed') === 'true', '新增完成定位新任务，避免重复提交');
   await page.waitForFunction(() => document.querySelector('[data-testid="feedback-add-form"]') === null, null, { timeout: 5000 });
+  // 终态回执可手动关闭：只收起提示，不改变实时状态
+  check(await page.getByTestId('feedback-command-result').isVisible(), '成功回执在操作后仍然可见');
+  await page.getByTestId('feedback-command-dismiss').click();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="feedback-command-result"]');
+    return el?.getAttribute('data-phase') === 'idle';
+  }, null, { timeout: 5000 });
+  check(!(await page.getByTestId('feedback-command-result').isVisible()), '点击关闭后回执框收起，不再占用底部空间');
+  check((await page.getByTestId('feedback-worker-w1').getAttribute('data-status')) === 'running', '关闭回执不改变任务实时状态');
   await screenshot('06c-feedback-added.png');
 
   // 3g) 平台告警（WS 注入当前快照 plateau_quality.exceeded）：去重 30s、旧 revision 不提醒、反馈不暂停、不伪值。
@@ -2130,6 +2139,13 @@ async function main() {
   check((await page.getByTestId('feedback-worker-w0').getAttribute('data-status')) === 'paused', 'w0 仍为 paused（未自动恢复/未受 CRUD 影响）');
   const finalFeedbackState = await fetchState();
   check(finalFeedbackState.feedback.total_count === 1 && finalFeedbackState.feedback.running_count === 0, '后端权威反馈状态最终 1 个任务且暂停');
+  // 成功回执延迟自动收起（失败/未知保留）；不改变实时状态。
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="feedback-command-result"]');
+    return el?.getAttribute('data-phase') === 'idle';
+  }, null, { timeout: 20000 });
+  check(!(await page.getByTestId('feedback-command-result').isVisible()), '成功回执在延迟后自动收起，不长期占用底部空间');
+  check((await page.getByTestId('feedback-worker-w0').getAttribute('data-status')) === 'paused', '自动收起回执不改变任务实时状态');
   await screenshot('07d-feedback-crud-done.png');
 
   /* ── 4. 配置保存/回读/保留语义（含未知字段与显式 feedback_workers=[]） ── */

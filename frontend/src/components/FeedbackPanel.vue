@@ -25,6 +25,7 @@ import {
   feedbackRevisionSignature,
   addFeedbackWorker,
   applyFeedbackEdit,
+  dismissFeedbackCommand,
   feedbackEditWorker,
   pauseFeedbackWorker,
   refreshFeedbackList,
@@ -316,6 +317,38 @@ const editData = computed(() => scope.feedbackEdit);
 const editReady = computed(() => editData.value.loaded && !editData.value.loading);
 const busy = computed(() => scope.feedbackCommand.phase === 'pending');
 const command = computed(() => scope.feedbackCommand);
+
+/** 成功回执自动收起的延迟：足够读完摘要，但不再长期占用底部空间。失败/未知不自动收起。 */
+const RECEIPT_AUTO_DISMISS_MS = 8000;
+let receiptTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearReceiptTimer() {
+  if (receiptTimer !== null) {
+    clearTimeout(receiptTimer);
+    receiptTimer = null;
+  }
+}
+
+/** 手动关闭终态回执（等待回执期间按钮禁用，不隐藏进行中的请求）。 */
+function onDismissReceipt() {
+  clearReceiptTimer();
+  dismissFeedbackCommand();
+}
+
+watch(
+  () => [command.value.phase, command.value.action, command.value.workerId, command.value.requestId] as const,
+  () => {
+    clearReceiptTimer();
+    if (command.value.phase !== 'ok') return;
+    receiptTimer = setTimeout(() => {
+      receiptTimer = null;
+      // 只收起仍是同一条成功回执的提示；期间出现新回执则由新阶段自己处理。
+      if (command.value.phase === 'ok') dismissFeedbackCommand();
+    }, RECEIPT_AUTO_DISMISS_MS);
+  },
+  { immediate: true },
+);
+onBeforeUnmount(clearReceiptTimer);
 const activeTags = computed(() => activeSpecs.value.map((spec) => spec.tag).filter((tag) => tag.trim() !== ''));
 
 interface WorkerCardView {
@@ -1239,6 +1272,9 @@ watch(confirmState, state => {
             <template v-if="command.errorCode"> · {{ command.errorCode }}</template>
             <template v-if="command.httpStatus !== null"> · HTTP {{ command.httpStatus }}</template>
           </span>
+          <button class="inline-key receipt-dismiss" data-testid="feedback-command-dismiss"
+            :disabled="command.phase === 'pending'" title="关闭回执提示（不影响实时状态与输出许可）"
+            @click="onDismissReceipt">关闭</button>
         </div>
         <p class="result-message" data-testid="feedback-command-message">{{ command.message }}</p>
         <p v-if="command.phase === 'pending'" class="result-note">等待回执，请勿重复提交。</p>

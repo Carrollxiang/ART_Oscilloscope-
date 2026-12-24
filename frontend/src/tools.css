@@ -66,6 +66,7 @@
 .tool-pane > .result-box { flex: none; max-height: 24%; overflow: auto; margin: 0; padding: 8px var(--inset); border-radius: 0; border-width: 1px 0 0; }
 .tools-grid :is(.result-head, .result-message, .result-note, .result-meta) { margin: 0; font-size: 12px; line-height: 1.55; }
 .tools-grid .result-head { gap: 8px; }
+.tools-grid .result-head .receipt-dismiss { margin-left: auto; font-size: 11.5px; }
 .tools-grid .result-head:not(:last-child) { margin-bottom: 3px; }
 .tools-grid .result-meta { font-size: 11.5px; }
 .tools-grid .result-message { overflow-wrap: anywhere; }

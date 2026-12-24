@@ -2573,6 +2573,13 @@ export const feedbackRevisionSignature = computed<string>(() => {
     .join('|');
 });
 
+/** 关闭终态命令回执；等待回执期间拒绝，避免把进行中的请求伪装成已结束。 */
+export function dismissFeedbackCommand(): boolean {
+  if (scope.feedbackCommand.phase === 'pending') return false;
+  scope.feedbackCommand = idleFeedbackCommand();
+  return true;
+}
+
 function pendingFeedbackCommand(action: string, workerId: string): FeedbackCommandOutcome {
   const message = '上一条反馈操作仍在等待回执；未发送新的写请求。';
   scope.feedbackCommand = {
