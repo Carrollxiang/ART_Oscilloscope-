@@ -122,10 +122,6 @@ function keyClass(tag: string) {
 function linkedId(tag: string) {
   return subscriptions.value.get(tag)?.map(w => w.worker_id).join(' · ') || '—';
 }
-function manage() {
-  if (task.value) desk.workerId = task.value.worker_id;
-  openTool('feedback');
-}
 function workerNumber(n: number | null): string {
   return n === null ? '—' : formatNumber(n, 5) + (selection.value && isRatioFeature(selection.value.feature) ? '' : ' V');
 }
@@ -214,12 +210,11 @@ function workerNumber(n: number | null): string {
 
       <section v-show="desk.tool !== 'measurements'" class="surface watch-link" data-testid="diagnosis-worker">
         <header class="instrument-bar grain">
-          <h2>反馈任务</h2><span class="grow"></span><button class="inline-key" @click="manage">反馈任务管理</button>
+          <h2>关联反馈</h2>
         </header>
         <div v-if="!scope.state?.feedback.known" class="mini-empty">等待反馈状态</div>
         <div v-else-if="!task" class="mini-empty">
           <span>{{ boardTag ? boardTag + ' 没有反馈订阅' : '选择测量项查看对应订阅' }}</span>
-          <button v-if="workers.length" type="button" class="key" @click="goToWorker(desk.workerId)">返回反馈监控</button>
         </div>
         <template v-else>
           <div v-if="links.length > 1" class="related-list">
@@ -233,16 +228,12 @@ function workerNumber(n: number | null): string {
             <span>订阅 <strong class="mono">{{ task.measurement_key }}</strong> {{ sourceText(selection) }}</span>
             <span>最近收到 <strong class="mono">{{ workerNumber(task.last_value) }}</strong></span>
             <span class="goal-ref"><i class="line-goal"></i>当前设定 <strong class="mono">{{ workerNumber(task.preset_value) }}</strong></span>
-            <span>反馈误差 · 目标 − 实收 <strong class="mono">{{ workerNumber(task.last_error) }}</strong></span>
+            <span>反馈误差 <strong class="mono">{{ workerNumber(task.last_error) }}</strong></span>
             <small v-if="task.sender_error || task.stop_reason">{{ task.sender_error || task.stop_reason }}</small>
-            <span class="worker-link">查看这一路的长期趋势 →</span>
+            <span class="worker-link">在反馈监控中查看 {{ task.worker_id }} →</span>
           </button>
         </template>
       </section>
     </div>
-    <footer v-show="desk.tool !== 'measurements'" class="desk-foot">
-      <span>单击关联 · 双击定位 · 拖动查区间 · Shift + 拖动平移 · 滚轮缩放</span>
-      <span class="grow"></span><span>主图显示当前帧，历史趋势不回放波形</span>
-    </footer>
   </section>
 </template>

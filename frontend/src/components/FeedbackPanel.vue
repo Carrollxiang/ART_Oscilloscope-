@@ -14,7 +14,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import {
-  desk, displayName, goToWorker, openTool, selectActive, showPage, sourceText, specsByTag, workers as liveWorkers,
+  desk, displayName, openTool, selectActive, showPage, sourceText, specsByTag, workers as liveWorkers,
 } from '../workspace';
 import { asPoints, MINUTE } from '../watchHistory';
 import HistoryChart from './HistoryChart.vue';
@@ -953,16 +953,6 @@ watch(creating, () => {
   if (detailPane.value) detailPane.value.scrollTop = 0;
 });
 
-const restored = computed(() => {
-  const restore = scope.state?.restore;
-  if (!restore?.known || restore.phase === 'idle') return '';
-  const source = restore.source === 'startup' ? '启动恢复' : '配置恢复';
-  if (restore.phase === 'applied') return source + '后，带真实目标的任务初始暂停，需人工放行。';
-  if (restore.phase === 'cancelled') return source + '已取消，旧反馈批次未投递。';
-  if (restore.phase === 'failed') return source + '失败，未自动重试。';
-  return source + '进行中，手动反馈操作会取消尚未投递的旧批次。';
-});
-
 const confirmDialog = ref<HTMLDialogElement>();
 watch(confirmState, state => {
   if (state) confirmDialog.value?.showModal();
@@ -971,24 +961,42 @@ watch(confirmState, state => {
 </script>
 
 <template>
-  <section class="task-manager tools-grid" data-testid="feedback-panel" aria-label="反馈任务管理">
+  <section class="tool-stack" data-testid="feedback-panel" aria-label="反馈任务管理">
+    <!-- 独立主操作条 -->
+    <div class="surface action-bar">
+      <div class="action-bar-meta">
+        <h2>反馈任务管理</h2>
+        <div class="action-bar-sub">
+          <span data-testid="feedback-state-summary" :data-known="feedbackKnown"
+            :data-running-count="scope.state?.feedback.running_count ?? ''" :data-total-count="scope.state?.feedback.total_count ?? ''">
+            {{ feedbackKnown ? '运行 ' + scope.state?.feedback.running_count + ' / ' + scope.state?.feedback.total_count : '状态未知' }}
+          </span>
+          <span aria-hidden="true"> · </span>
+          <span data-testid="feedback-edit-state" :data-loaded="editReady" :data-loading="editData.loading" :data-error="!!editData.error">
+            {{ editData.loading ? '正在读取参数…' : editReady ? editData.workers.length + ' 个任务 · ' + formatClock(editData.fetchedAt) : '参数未就绪' }}
+          </span>
+        </div>
+      </div>
+      <span class="grow"></span>
+      <div class="action-bar-buttons">
+        <button class="key action-secondary" data-testid="feedback-refresh" :disabled="editData.loading || busy" @click="onRefresh">刷新参数</button>
+        <button class="key action-primary" data-testid="feedback-add-open" :disabled="!canOpenAdd || creating"
+          :title="addUnavailableReason" @click="onOpenAdd">{{ creating ? '正在新增' : addOpen ? '继续新增' : '＋ 新建反馈任务' }}</button>
+      </div>
+    </div>
+
+    <div class="task-manager tools-grid">
     <aside class="surface tool-pane tasks">
       <header class="instrument-bar grain">
-        <h2>反馈任务</h2>
-        <span class="quiet" data-testid="feedback-state-summary" :data-known="feedbackKnown"
-          :data-running-count="scope.state?.feedback.running_count ?? ''" :data-total-count="scope.state?.feedback.total_count ?? ''">
-          {{ feedbackKnown ? '运行 ' + scope.state?.feedback.running_count + ' / ' + scope.state?.feedback.total_count : '状态未知' }}
-        </span>
+        <h2>任务列表</h2>
         <span class="grow"></span>
-        <button class="key" data-testid="feedback-add-open" :disabled="!canOpenAdd || creating"
-          :title="addUnavailableReason" @click="onOpenAdd">{{ creating ? '正在新增' : addOpen ? '继续新增' : '＋ 新增任务' }}</button>
+        <span class="quiet mono">{{ feedbackKnown ? filtered.length : '—' }} 项</span>
       </header>
       <div class="task-search">
         <input v-model="query" type="search" class="input" placeholder="查找任务、测量或目标 IP" aria-label="查找反馈任务" data-testid="worker-search" />
-        <span class="mono">{{ feedbackKnown ? filtered.length : '—' }}</span>
       </div>
       <button v-if="feedbackKnown && edit && !editing" class="draft-jump" @click="selectWorker(edit.workerId); revealSelection()">
-        返回 {{ edit.workerId }} 的编辑草稿 ↗
+        返回 {{ edit.workerId }} 的编辑草稿
       </button>
       <div class="task-index-head">
         <span>任务</span><span>订阅测量</span><span>目标值</span><span>状态</span>
@@ -1012,13 +1020,6 @@ watch(confirmState, state => {
         <p v-if="!feedbackKnown" class="empty-note" data-testid="feedback-unknown">实时状态未知，等待服务端更新。</p>
         <p v-if="feedbackKnown && !cards.length" class="empty-note" data-testid="feedback-empty">尚无反馈任务</p>
       </div>
-      <footer class="pane-foot">
-        <span data-testid="feedback-edit-state" :data-loaded="editReady" :data-loading="editData.loading" :data-error="!!editData.error">
-          {{ editData.loading ? '正在读取参数…' : editReady ? editData.workers.length + ' 个任务 · ' + formatClock(editData.fetchedAt) : '参数未就绪' }}
-        </span>
-        <span class="grow"></span>
-        <button class="inline-key" data-testid="feedback-refresh" :disabled="editData.loading || busy" @click="onRefresh">刷新参数</button>
-      </footer>
     </aside>
 
     <div class="surface tool-pane task-work">
@@ -1040,7 +1041,7 @@ watch(confirmState, state => {
           <button v-if="!editing" class="key locate-key" :data-testid="'feedback-edit-' + card.workerId"
             :disabled="busy || !editReady || !card.edit || !!edit"
             :title="edit ? '请先完成或取消 ' + edit.workerId + ' 的编辑' : '修改 PID 和目标链路'" @click="onEditWorker(card)">编辑参数</button>
-          <button class="inline-key danger-link" :data-testid="'feedback-remove-' + card.workerId" :disabled="busy" @click="askRemove(card)">移除</button>
+          <button class="key action-danger" style="height: 28px; padding: 0 10px; font-size: 12px;" :data-testid="'feedback-remove-' + card.workerId" :disabled="busy" @click="askRemove(card)">移除</button>
         </template>
         <h2 v-else>任务详情</h2>
       </header>
@@ -1052,19 +1053,20 @@ watch(confirmState, state => {
           <button class="key" data-testid="feedback-retry-load" :disabled="editData.loading" @click="onRefresh">重试读取</button>
         </div>
         <div v-if="feedbackKnown && !activeTags.length" class="warn-box" data-testid="feedback-add-unavailable">
-          {{ addUnavailableReason }} <button class="inline-key" @click="openTool('measurements')">打开测量编辑 ↗</button>
+          {{ addUnavailableReason }}
         </div>
         <template v-if="card && !creating">
           <div class="subscription-line">
             <span class="quiet">订阅</span>
-            <b :title="displayName(selectedTag)">{{ displayName(selectedTag) }}</b>
+            <button type="button" class="inline-key" data-testid="worker-measurement" :disabled="!spec"
+              :title="displayName(selectedTag) + ' · 点击定位到测量编辑'"
+              @click="selectActive(selectedTag); openTool('measurements')">
+              <b>{{ displayName(selectedTag) }}</b>
+            </button>
             <span v-if="selectedTag !== displayName(selectedTag)" class="mono quiet">{{ selectedTag }}</span>
             <span class="mono quiet">{{ sourceText(spec) }}</span>
             <span class="grow"></span>
-            <button class="inline-key" @click="goToWorker(card.workerId)">长期趋势 ↗</button>
-            <button class="inline-key" data-testid="worker-measurement" :disabled="!spec"
-              @click="selectActive(selectedTag); openTool('measurements')">测量编辑 ↗</button>
-            <button class="inline-key" data-testid="worker-diagnose" :disabled="!spec" @click="showPage('scope', true, selectedTag)">示波定位 ↗</button>
+            <button class="key" data-testid="worker-diagnose" :disabled="!spec" @click="showPage('scope', true, selectedTag)">定位波形</button>
           </div>
           <div class="stat-strip" :data-testid="'feedback-worker-values-' + card.workerId">
             <div><span>目标值 {{ unit }}</span><b>{{ formatNumber(card.live.preset_value, 6) }}</b></div>
@@ -1097,11 +1099,8 @@ watch(confirmState, state => {
         </template>
         <div v-else-if="!creating" class="tool-blank">
           <h3>{{ feedbackKnown ? '还没有反馈任务' : '正在等待任务状态' }}</h3>
-          <template v-if="feedbackKnown">
-            <p>从生效测量新建任务，或从配置草稿恢复已有任务。</p>
-            <button class="key" @click="openTool('config')">查看配置</button>
-          </template>
-          <p v-else>本页保留未提交的草稿。待实时状态恢复后再操作。</p>
+          <p v-if="feedbackKnown">点击上方「新建反馈任务」创建任务，或在配置文件页恢复。</p>
+          <p v-else>等待实时状态恢复。</p>
         </div>
 
         <div v-if="creating || card" :data-testid="form ? prefix + 'form' : undefined" :data-worker-id="editing?.workerId">
@@ -1221,32 +1220,27 @@ watch(confirmState, state => {
         <div v-if="creating && desk.tool === 'feedback' && spec" class="minute-trace new-source-preview">
           <div class="section-line">
             <h3>订阅预览 · {{ selectedTag }}</h3>
-            <span class="quiet">近 60 秒的测量读数</span>
-            <span class="grow"></span>
-            <button class="inline-key" @click="showPage('scope', true, selectedTag)">示波定位 ↗</button>
+            <span class="quiet">近 60 秒</span>
           </div>
           <HistoryChart style-type="short" :label="selectedTag + ' 近一分钟测量'" :points="minute"
             :start="scope.nowPerf - MINUTE" :end="scope.nowPerf" :gap="3000" />
         </div>
-        <p v-if="feedbackKnown && restored && !creating && (card?.targetIsReal || scope.state?.restore.phase !== 'applied')"
-          class="tool-tip" data-testid="feedback-restore-note">{{ restored }}</p>
       </div>
       <div v-if="errors.length && form" class="error-box task-errors" :data-testid="prefix + 'validation'" role="alert">
         <p v-for="(error, i) of errors" :key="i">{{ error }}</p>
       </div>
       <footer v-if="form" class="pane-foot">
         <template v-if="creating">
-          <span>仅新建当前任务，配置文件保持不变</span>
           <span class="grow"></span>
-          <button class="key" data-testid="feedback-add-cancel" :disabled="busy" @click="onCancelAdd">取消</button>
-          <button class="key locate-key" data-testid="feedback-submit-add" :disabled="!canOpenAdd || !addForm.measurement_key" @click="onSubmitAdd">创建 {{ nextWorkerId }}</button>
+          <button class="key action-secondary" data-testid="feedback-add-cancel" :disabled="busy" @click="onCancelAdd">取消</button>
+          <button class="key action-primary" data-testid="feedback-submit-add" :disabled="!canOpenAdd || !addForm.measurement_key" @click="onSubmitAdd">创建 {{ nextWorkerId }}</button>
         </template>
         <template v-else-if="editing">
-          <button class="inline-key" data-testid="feedback-edit-reload" title="用最新参数替换本次编辑草稿"
+          <button class="key" data-testid="feedback-edit-reload" title="用最新参数替换本次编辑草稿"
             :disabled="busy || editData.loading" @click="onReloadEditBaseline">重新读取最新编辑数据</button>
           <span class="grow"></span>
-          <button class="key" data-testid="feedback-edit-cancel" :disabled="busy" @click="onCancelEdit">关闭编辑</button>
-          <button class="key locate-key" data-testid="feedback-submit-edit" :disabled="busy || editing.needsReload"
+          <button class="key action-secondary" data-testid="feedback-edit-cancel" :disabled="busy" @click="onCancelEdit">关闭编辑</button>
+          <button class="key action-primary" data-testid="feedback-submit-edit" :disabled="busy || editing.needsReload"
             @click="onSubmitEdit">提交 {{ editing.workerId }} 修改</button>
         </template>
       </footer>
@@ -1282,6 +1276,7 @@ watch(confirmState, state => {
         <p v-else-if="command.phase === 'unknown'" class="result-note">{{ partialEditReceipt?.note ?? '结果未知，已重读状态，未自动重试。请核对当前参数。' }}</p>
         <p v-else-if="command.phase === 'failed'" class="result-note">{{ partialEditReceipt?.note ?? '未自动重试。版本冲突时，请重新读取最新编辑数据。' }}</p>
       </div>
+    </div>
     </div>
 
     <dialog v-if="confirmState" ref="confirmDialog" class="confirm-dialog" data-testid="feedback-confirm-dialog"

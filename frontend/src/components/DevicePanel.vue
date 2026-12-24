@@ -254,14 +254,62 @@ const receipts = computed(() => [
 </script>
 
 <template>
-  <section class="device-tools tools-grid" data-testid="device-panel" aria-label="采集设置">
-    <article class="surface tool-pane">
-      <header class="instrument-bar grain">
-        <h2>采集草稿</h2>
-        <span :class="'state-' + draftBadge.tone" data-testid="device-draft-state">{{ draftBadge.text }}</span>
-        <span class="grow"></span>
-        <span class="quiet">修改后需显式应用</span>
-      </header>
+  <div class="tool-stack" data-testid="device-panel" aria-label="采集设置">
+    <!-- 独立主操作条：重要按钮单独置顶放大 -->
+    <section class="surface action-bar" aria-label="采集设备操作">
+      <div class="action-bar-meta">
+        <h2>采集设备配置</h2>
+        <div class="action-bar-sub">
+          <span :class="'state-' + draftBadge.tone" data-testid="device-draft-state">{{ draftBadge.text }}</span>
+          <template v-if="device?.known && device.active">
+            <span aria-hidden="true"> · </span>
+            <span class="mono">{{ device.active.device_name || '—' }} · {{ formatNumber(device.active.sample_rate) }} Sa/s · {{ device.active.record_length }} 点</span>
+          </template>
+        </div>
+      </div>
+      <span class="grow"></span>
+      <div class="action-bar-buttons">
+        <button
+          type="button"
+          class="key action-secondary"
+          data-testid="device-retry"
+          :disabled="anyPending"
+          title="使用最近已生效配置重试连接，不读取页面草稿"
+          @click="onRetry"
+        >
+          <span v-if="retryPending" class="spinner" aria-hidden="true"></span>
+          {{ retryPending ? '正在重试…' : '重试连接' }}
+        </button>
+        <button
+          type="button"
+          class="key action-secondary"
+          data-testid="device-test"
+          :disabled="anyPending || !scope.draftsReady || !validation.ok"
+          :title="!validation.ok ? '请先修正设备草稿校验错误' : '按当前草稿测试硬件通讯（不应用）'"
+          @click="onTest"
+        >
+          <span v-if="testPending" class="spinner" aria-hidden="true"></span>
+          {{ testPending ? '正在测试通讯…' : '测试硬件通讯' }}
+        </button>
+        <button
+          type="button"
+          class="key action-primary"
+          data-testid="apply-device"
+          :disabled="anyPending || !scope.draftsReady || !validation.ok"
+          :title="!validation.ok ? '请先修正设备草稿校验错误' : '显式应用当前设备草稿'"
+          @click="onApply"
+        >
+          <span v-if="pending" class="spinner" aria-hidden="true"></span>
+          {{ pending ? '正在应用…' : '应用设备配置' }}
+        </button>
+      </div>
+    </section>
+
+    <section class="device-tools tools-grid">
+      <article class="surface tool-pane">
+        <header class="instrument-bar grain">
+          <h2>采样与触发参数</h2>
+        </header>
       <div class="scroll-pane device-fields">
         <div
           v-if="device?.known && device.requires_attention"
@@ -545,41 +593,6 @@ const receipts = computed(() => [
           <p v-else class="quiet" data-testid="active-device-none">尚无已生效配置。上方参数为本地草稿。</p>
         </section>
       </div>
-      <footer class="pane-foot">
-        <button
-          type="button"
-          class="key"
-          data-testid="device-retry"
-          :disabled="anyPending"
-          title="POST /api/device/retry {}：使用最近已生效配置重试连接，不读取页面草稿"
-          @click="onRetry"
-        >
-          <span v-if="retryPending" class="spinner" aria-hidden="true"></span>
-          {{ retryPending ? '正在重试…' : '重试连接 · 生效配置' }}
-        </button>
-        <span class="grow"></span>
-        <button
-          type="button"
-          class="key"
-          data-testid="device-test"
-          :disabled="anyPending || !scope.draftsReady || !validation.ok"
-          :title="!validation.ok ? '请先修正设备草稿校验错误' : 'POST /api/device/test：按当前草稿测试硬件通讯，不应用配置、不改变设备代次'"
-          @click="onTest"
-        >
-          <span v-if="testPending" class="spinner" aria-hidden="true"></span>
-          {{ testPending ? '正在测试通讯…' : '测试硬件通讯 · 草稿' }}
-        </button>
-        <button
-          type="button" @click="onApply"
-          class="key locate-key"
-          data-testid="apply-device"
-          :disabled="anyPending || !scope.draftsReady || !validation.ok"
-          :title="!validation.ok ? '请先修正设备草稿校验错误' : '显式应用当前设备草稿'"
-        >
-          <span v-if="pending" class="spinner" aria-hidden="true"></span>
-          {{ pending ? '正在应用…' : '应用设备配置' }}
-        </button>
-      </footer>
     </article>
     <aside class="surface tool-pane" data-testid="channel-ranges">
       <header class="instrument-bar grain">
@@ -670,4 +683,5 @@ const receipts = computed(() => [
       </div>
     </div>
   </section>
+  </div>
 </template>

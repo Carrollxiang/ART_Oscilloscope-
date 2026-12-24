@@ -1,16 +1,52 @@
-/* 二级工具沿用桌面主界面的仪表栏。列表与详情分别滚动，提交区保留在视口内。 */
+/* 二级工具沿用桌面主界面的仪表栏。独立操作条置于顶部，重要按钮不再萎缩在底边。 */
 .tools-on {
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 81px);
+  height: calc(100dvh - 52px);
   padding-bottom: var(--gutter);
 }
 .tools-on > .alerts, .tool-rail { flex: none; }
+.tool-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  flex: 1 1 0;
+  min-height: 0;
+}
+.action-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 16px;
+}
+.action-bar-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.action-bar-meta h2 {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.action-bar-sub {
+  font-size: 12px;
+  color: var(--muted);
+}
+.action-bar-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 .tools-grid {
   display: grid;
   gap: var(--gap);
   min-width: 0;
-  min-height: 490px;
+  min-height: 430px;
   flex: 1 1 0;
   grid-template-rows: minmax(0, 1fr);
   --inset: clamp(12px, 1.15vw, 22px);
@@ -61,7 +97,7 @@
 .stat-strip > div { min-width: 0; padding-inline: var(--inset); border-left: 1px solid var(--border); }
 .stat-strip > div:first-child { padding-left: 0; border: none; }
 .stat-strip span { font-size: 12px; color: var(--muted); }
-.stat-strip b { display: block; font: 600 clamp(17px, 1.5vw, 24px)/1.4 var(--mono); overflow-wrap: anywhere; }
+.stat-strip b { display: block; font: 600 20px/1.35 var(--mono); overflow-wrap: anywhere; }
 .stat-strip .readout b { color: var(--ok); }
 .tool-pane > .result-box { flex: none; max-height: 24%; overflow: auto; margin: 0; padding: 8px var(--inset); border-radius: 0; border-width: 1px 0 0; }
 .tools-grid :is(.result-head, .result-message, .result-note, .result-meta) { margin: 0; font-size: 12px; line-height: 1.55; }
@@ -221,39 +257,24 @@
   .facts { padding-block: 9px; gap: 5px 12px; }
 }
 
-/* 读写文件与恢复运行配置是两个独立动作。 */
-.config-manager { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); min-height: 461px; }
+/* 读写文件与恢复运行配置：独立主操作栏置顶，下方双栏只呈现核心概览与任务预览。 */
+.config-manager { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); min-height: 360px; }
 .file-draft, .restore-preview { padding: var(--inset); }
-.file-row { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 11px 0; border-top: 1px solid var(--border-soft); }
+.file-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); align-items: baseline; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border-soft); }
+.file-row:first-child { border-top: 0; padding-top: 4px; }
 .file-row strong { font-weight: 500; color: var(--text-2); }
 .file-row .quiet { margin-top: 3px; }
 .file-row > div { overflow-wrap: anywhere; }
-.file-note { padding: 9px 12px; background: var(--panel-2); font-size: 12px; line-height: 1.65; color: var(--text-2); border-radius: 4px; margin: 4px 0 18px; }
-.file-draft .facts { grid-template-columns: 72px 1fr; padding: 10px 0; gap: 10px; border-top: 1px solid var(--border-soft); }
-.file-draft .facts dd { font-size: 12px; }
-.step-index { font: 600 12px/20px var(--mono); width: 20px; text-align: center; border-radius: 50%; color: var(--accent); background: var(--chosen); }
-.restore-preview .section-line { margin-bottom: 5px; }
-.restore-preview p { padding-left: 30px; }
-.restore-preview p + .section-line { margin-top: 18px; }
-.restore-workers { margin-inline: var(--inset); }
-.restore-workers th:first-child { width: 14%; }
-.restore-workers th:nth-child(3) { width: 16%; }
-.restore-workers th:last-child { width: 40%; }
-.restore-workers td { padding-block: 7px; font-family: var(--mono); overflow-wrap: anywhere; }
-.config-manager .pane-foot { min-height: 48px; }
-.config-manager .result-box { max-height: 37%; }
-.config-manager .restore-split { gap: 5px; font-size: 12px; }
-.config-manager .restore-part { padding: 4px 8px; }
-/* 文件输入被 .sr-only 隐藏：label 作为按钮，需要自己的可点/禁用样式。 */
-.config-manager .file-key { cursor: pointer; }
-.config-manager .file-key:hover { border-color: var(--muted); background-color: var(--input); }
-.config-manager .file-key.blocked { opacity: 0.55; cursor: not-allowed; }
-.config-manager .file-key:focus-within { outline: 2px solid var(--signal); outline-offset: 1px; }
-@media (max-height: 820px) {
-  .file-row { padding-block: 8px; }
-  .file-note { margin-bottom: 12px; }
-  .file-draft .facts { gap: 6px; }
-}
+.config-receipts { display: flex; flex-direction: column; gap: 6px; flex: none; }
+.config-receipts .result-box { margin: 0; padding: 8px 14px; border-radius: 6px; }
+.restore-workers { margin: 0; }
+.restore-workers th:first-child { width: 16%; }
+.restore-workers th:nth-child(3) { width: 18%; }
+.restore-workers th:last-child { width: 38%; }
+.restore-workers td { padding-block: 8px; overflow-wrap: anywhere; }
+.config-action-bar .file-key { cursor: pointer; }
+.config-action-bar .file-key.blocked { opacity: 0.55; cursor: not-allowed; }
+.config-action-bar .file-key:focus-within { outline: 2px solid var(--signal); outline-offset: 1px; }
 
 /* 多路趋势 */
 .trend-board { grid-template-columns: minmax(0, 1fr) clamp(340px, 28vw, 490px); }

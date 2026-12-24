@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { activeFitted as fitted, activeFittedAgeMs, connectionInfo, refreshState, scope } from '../store';
-import { openTool } from '../workspace';
 import { describeDeviceState, sourceLabel, formatAgeSeconds, formatClock, formatNumber, type Tone } from '../format';
 
 const device = computed(() => scope.state?.device.known ? scope.state.device : null);
@@ -41,8 +40,6 @@ const serviceState = computed<{ text: string; tone: Tone }>(() => {
     <section class="surface tool-pane">
       <header class="instrument-bar grain">
         <h2>设备与采集</h2><strong :class="'state-' + devInfo.tone">{{ devInfo.label }}</strong>
-        <span class="grow"></span>
-        <button class="inline-key" @click="openTool('device')">采集设置 ↗</button>
       </header>
       <dl class="facts">
         <dt>采集来源</dt><dd data-testid="device-source">{{ device?.source ? sourceLabel(device.source) : '未知' }}</dd>
@@ -56,8 +53,6 @@ const serviceState = computed<{ text: string; tone: Tone }>(() => {
     <section class="surface tool-pane">
       <header class="instrument-bar grain">
         <h2>测量与帧</h2>
-        <span class="grow"></span>
-        <button class="inline-key" @click="openTool('measurements')">测量编辑 ↗</button>
       </header>
       <dl class="facts">
         <dt>生效测量</dt><dd>{{ measurement ? measurement.specs.length + ' 项 · v' + measurement.revision : '未知' }}</dd>
@@ -70,8 +65,6 @@ const serviceState = computed<{ text: string; tone: Tone }>(() => {
     <section class="surface tool-pane">
       <header class="instrument-bar grain">
         <h2>反馈任务</h2>
-        <span class="grow"></span>
-        <button class="inline-key" @click="openTool('feedback')">反馈任务管理 ↗</button>
       </header>
       <dl class="facts">
         <dt>运行 / 全部</dt><dd class="mono" data-testid="feedback-summary">{{ feedback ? feedback.running_count + ' / ' + feedback.total_count : '反馈状态未知' }}</dd>

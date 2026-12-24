@@ -1136,9 +1136,9 @@ onBeforeUnmount(() => {
       </span>
       <button class="inline-key" data-testid="locate-window" :disabled="selectedMeasurementChannel === null" @click="locate">定位</button>
       <span class="grow"></span>
-      <span class="wave-lock" :class="'tone-' + lockBadge.tone" data-testid="waveform-window-lock"
+      <span v-show="desk.tool === 'measurements'" class="wave-lock" :class="'tone-' + lockBadge.tone" data-testid="waveform-window-lock"
         :data-locked="scope.windowEditUnlocked ? 'false' : 'true'">{{ lockBadge.text }}</span>
-      <button class="key" data-testid="waveform-window-edit-toggle" :aria-pressed="scope.windowEditUnlocked"
+      <button v-show="desk.tool === 'measurements'" class="key" data-testid="waveform-window-edit-toggle" :aria-pressed="scope.windowEditUnlocked"
         :disabled="!canEditSelectedWindow() || measurementPending" @click="onToggleWindowEdit"
         title="选择与草稿一致的标量测量，解锁后拖动会提交完整测量快照">{{ scope.windowEditUnlocked ? '锁定' : '编辑窗口' }}</button>
       <button class="key" data-testid="focus-windows" :disabled="!windowSpecs.length" @click="focusWindows">适配测量</button>

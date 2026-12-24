@@ -83,32 +83,36 @@ const wsTitle = computed(() => conn.value.detail);
         </button>
       </div>
       <span class="grow"></span>
+      <button v-if="scope.wsStatus === 'closed'" type="button" class="key action-danger" data-testid="reconnect-display" @click="reconnectStream">重新连接</button>
+      <button
+        type="button"
+        class="status-pill"
+        :class="{ 'is-attention': device?.requires_attention }"
+        data-testid="open-status"
+        :aria-pressed="desk.tool === 'status'"
+        :title="(device?.message || (device?.known ? deviceLabel : '等待确认设备状态')) + ' · 点击查看运行详情'"
+        @click="openTool('status')"
+      >
+        <span data-testid="device-status" :data-device-known="!!device?.known" class="stream-badge">
+          <span data-testid="connection-status" :data-connection="scope.wsStatus" :title="wsTitle" role="status" class="stream-badge">
+            <i :class="['dot', 'tone-bg-' + conn.tone]" aria-hidden="true"></i>
+          </span>
+          <span data-testid="service-mode" :data-mode="modeRaw" :class="['mode-label', modeRaw]">{{ mode.label }}</span>
+          <span class="status-pill-sep" aria-hidden="true">|</span>
+          <span data-testid="device-state" :data-state="devInfo.raw" :data-known="!!device?.known">
+            <strong :class="'state-' + devInfo.tone">{{ deviceLabel }}</strong>
+          </span>
+          <strong v-if="device?.requires_attention" class="biased" data-testid="device-attention">· 故障</strong>
+          <span class="sr-only" data-testid="device-message">{{ device?.message || (device?.known ? '无状态说明' : '等待确认设备状态') }}</span>
+          <span class="sr-only" data-testid="device-generation">{{ device?.known ? device.generation : '—' }}</span>
+          <span class="sr-only" data-testid="measurement-revision">{{ measurement?.known ? 'v' + measurement.revision : '未知' }}</span>
+        </span>
+        <span class="status-pill-caret" aria-hidden="true">▾</span>
+      </button>
       <button class="key theme-key" data-testid="theme-switch" :aria-label="desk.dark ? '切换到陶白色' : '切换到石墨色'" @click="desk.dark = !desk.dark">
         <svg v-if="desk.dark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg>
         <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M20.7 14.2A9 9 0 0 1 9.8 3.3a9 9 0 1 0 10.9 10.9Z"/></svg>
       </button>
-    </div>
-    <div class="service-line" data-testid="device-status" :data-device-known="!!device?.known">
-      <span data-testid="service-mode" :data-mode="modeRaw" :class="['mode-label', modeRaw]">{{ mode.label }}</span>
-      <span data-testid="connection-status" :data-connection="scope.wsStatus" :title="wsTitle" role="status" class="stream-badge">
-        <i :class="['dot','tone-bg-' + conn.tone]" aria-hidden="true"></i>{{ conn.label }}
-      </span>
-      <button v-if="scope.wsStatus === 'closed'" class="inline-key" data-testid="reconnect-display" @click="reconnectStream">重新连接</button>
-      <span class="divider"></span>
-      <span v-if="scope.wsStatus !== 'open' && device?.known" class="warning">上次状态</span>
-      <span class="device-line" data-testid="device-state" :data-state="devInfo.raw" :data-known="!!device?.known">
-        <strong :class="'state-' + devInfo.tone">{{ devInfo.code }} · {{ deviceLabel }}</strong>
-        <span data-testid="device-message" class="current-message" :title="device?.message">
-          {{ device?.message || (device?.known ? '无状态说明' : '等待确认设备状态') }}
-        </span>
-      </span>
-      <strong v-if="device?.requires_attention" class="biased" data-testid="device-attention">需人工关注</strong>
-      <span v-if="device?.recovery_attempt" class="warning">恢复尝试 {{ device.recovery_attempt }}</span>
-      <span class="grow"></span>
-      <span v-if="scope.state?.restore.known && scope.state.restore.phase === 'applied'" class="restore-mini">恢复完成</span>
-      <span>代次 <b class="mono" data-testid="device-generation">{{ device?.known ? device.generation : '—' }}</b></span>
-      <span>测量 <b class="mono" data-testid="measurement-revision">{{ measurement?.known ? 'v' + measurement.revision : '未知' }}</b></span>
-      <button class="inline-key" data-testid="open-status" :aria-pressed="desk.tool === 'status'" @click="openTool('status')">运行详情</button>
     </div>
   </header>
 </template>

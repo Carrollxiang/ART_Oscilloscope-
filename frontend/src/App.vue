@@ -110,13 +110,8 @@ onBeforeUnmount(() => {
         <button class="key" data-testid="tool-back" @click="showPage(desk.page)">← 返回{{ pageTitles[desk.page] }}</button>
         <strong>{{ toolTitles[desk.tool] }}</strong>
         <span class="grow"></span>
-        <template v-if="desk.tool === 'measurements'">
-          <span>解锁后拖动窗口会提交完整测量草稿</span>
-          <button class="inline-key" @click="openTool('trends')">{{ toolTitles.trends }} ↗</button>
-        </template>
-        <button v-else-if="desk.tool === 'trends'" class="inline-key" @click="openTool('measurements')">{{ toolTitles.measurements }} ↗</button>
-        <span v-else-if="desk.tool === 'feedback'">参数直接提交到运行中的服务，配置文件保持不变</span>
-        <span v-else-if="desk.tool === 'config'">保存只写入文件，恢复仅应用测量与反馈</span>
+        <button v-if="desk.tool === 'measurements'" class="key" @click="openTool('trends')">{{ toolTitles.trends }}</button>
+        <button v-else-if="desk.tool === 'trends'" class="key" @click="openTool('measurements')">{{ toolTitles.measurements }}</button>
       </div>
 
       <FeedbackBoard v-if="desk.page === 'watch' && !desk.tool" />
@@ -124,10 +119,10 @@ onBeforeUnmount(() => {
         <DiagnosticDesk v-show="desk.tool === 'measurements' || (desk.page === 'scope' && !desk.tool)" />
         <MeasurementEditor v-show="desk.tool === 'measurements'" />
       </div>
-      <section v-show="desk.tool === 'status' || desk.tool === 'device'" class="access-notice" data-testid="scope-notice" :data-mode="accessState.key">
+      <section v-show="desk.tool === 'status' || (desk.tool === 'device' && accessState.key !== 'mock')" class="access-notice" data-testid="scope-notice" :data-mode="accessState.key">
         <strong>{{ accessState.short }}</strong>
         <span data-testid="mode-access-notice" :data-mode="accessState.key" role="status">{{ accessState.notice }}</span>
-        <span v-show="desk.tool === 'status'" data-testid="scope-access-foot">真实输出 · {{ accessState.footer }}</span>
+        <span v-show="desk.tool === 'status'" data-testid="scope-access-foot">{{ accessState.footer }}</span>
       </section>
       <RunDetails v-show="desk.tool === 'status'" />
       <DevicePanel v-show="desk.tool === 'device'" />

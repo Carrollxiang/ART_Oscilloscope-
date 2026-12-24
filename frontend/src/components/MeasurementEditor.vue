@@ -556,10 +556,11 @@ watch([selectedTag, () => desk.tool, () => scope.selectionOrigin, () => !query.v
         </button>
         <button
           type="button"
-          class="inline-key danger-link"
+          class="key action-danger"
+          style="height: 28px; padding: 0 10px; font-size: 12px;"
           data-testid="measurement-clear"
           :disabled="pending || rows.length === 0"
-          title="清空本地草稿列表；不会立即生效，需再点击“提交测量”发送空数组清空已生效测量"
+          title="清空本地草稿列表；需再提交测量才会清空生效测量"
           @click="onClear"
         >
           清空草稿
@@ -573,10 +574,10 @@ watch([selectedTag, () => desk.tool, () => scope.selectionOrigin, () => !query.v
           :disabled="!canUnlock || pending"
           :title="
             !canUnlock
-              ? '先点击选中一个草稿中的标量测量行（Ratio 无窗口），再解锁编辑窗口'
+              ? '先点击选中一个草稿中的标量测量行，再解锁编辑窗口'
               : windowUnlocked
-                ? '锁定窗口（恢复只读）'
-                : '解锁：仅选中草稿行可拖动窗口边界/整体；松开一次提交'
+                ? '锁定窗口'
+                : '解锁：可直接在波形上拖动窗口'
           "
           @click="onToggleWindowEdit"
         >
@@ -584,7 +585,8 @@ watch([selectedTag, () => desk.tool, () => scope.selectionOrigin, () => !query.v
         </button>
         <button
           type="button"
-          class="key locate-key"
+          class="key action-primary"
+          style="height: 30px; padding: 0 14px;"
           data-testid="measurement-submit"
           :disabled="!canSubmit"
           :title="submitDisabledReason || '发送完整 specs 快照（可空数组清空）'"
@@ -892,11 +894,10 @@ watch([selectedTag, () => desk.tool, () => scope.selectionOrigin, () => !query.v
           {{ windowUnlocked ? '已解锁 · ' + selectedTag : '窗口锁定' }}
         </b>
         <span data-testid="measurement-window-hint">
-          {{ windowUnlocked ? '拖动后松手或完成起止时间编辑，将提交完整草稿' : '点选行关联窗口，双击定位。结束为 0 表示帧尾' }}
+          {{ windowUnlocked ? '拖动松手后提交完整草稿' : '结束填 0 表示帧尾' }}
         </span>
         <span class="grow"></span>
-        <span v-if="submitDisabledReason" data-testid="measurement-submit-hint">{{ submitDisabledReason }}</span>
-        <span v-else>显示名仅随配置文件保存，提交测量会替换全部定义</span>
+        <span v-if="submitDisabledReason" class="warning" data-testid="measurement-submit-hint">{{ submitDisabledReason }}</span>
       </footer>
     </article>
   </div>

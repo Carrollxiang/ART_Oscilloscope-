@@ -168,15 +168,13 @@ const waitingText = computed(() => {
       <span class="board-tally" data-testid="watch-count">
         {{ !fb?.known ? '状态未知' : (connected ? '运行 ' : '上次运行 ') + fb.running_count + ' / ' + fb.total_count }}
       </span>
-      <span class="divider"></span>
-      <span class="board-caption">近 60 秒 · 测量均值相对目标的高低与波动 σ</span>
       <div class="guide-anchor">
-        <button type="button" class="inline-key" data-testid="watch-guides" :aria-expanded="guideOpen" @click="guideOpen = !guideOpen">观察线</button>
+        <button type="button" class="key" data-testid="watch-guides" :aria-expanded="guideOpen" @click="guideOpen = !guideOpen">观察线</button>
         <div v-if="guideOpen" class="guide-popover" @keydown.esc="guideOpen = false">
           <div class="tool-line"><strong>电压观察线</strong><button class="inline-key" @click="guideOpen = false">完成</button></div>
           <label>均值偏离 ≥ <input type="number" step="any" min="0" :value="desk.biasGuide" data-testid="bias-guide" @change="updateGuide('biasGuide', $event)"> mV</label>
           <label>波动 σ ≥ <input type="number" step="any" min="0" :value="desk.sigmaGuide" data-testid="sigma-guide" @change="updateGuide('sigmaGuide', $event)"> mV</label>
-          <p>0 关闭该提示。仅影响本页的运行中电压项，不修改 PID、输出许可或比值项。</p>
+          <p>0 关闭提示，仅影响本页高亮，不修改 PID。</p>
         </div>
       </div>
       <span class="grow"></span>
@@ -187,7 +185,6 @@ const waitingText = computed(() => {
           <span v-if="query" class="mono">{{ findRows.length }}</span> ↵
         </button>
       </form>
-      <span class="board-caption">趋势上限</span>
       <div class="segments" role="group" aria-label="反馈趋势时长">
         <button v-for="h in [1, 4, 8]" :key="h" :aria-pressed="desk.hours === h" :data-testid="'watch-hours-' + h" @click="desk.hours = h">{{ h }} h</button>
       </div>
@@ -248,12 +245,12 @@ const waitingText = computed(() => {
           <span>{{ sourceText(focusRow.spec) }}</span>
           <span class="grow"></span>
           <span class="detail-note" :class="{ biased: focusRow.biased, noisy: focusRow.noisy, warning: focusRow.paused }" :title="summary(focusRow)">{{ summary(focusRow) }}</span>
-          <button type="button" class="key" data-testid="watch-manage" @click="openTool('feedback')">管理任务</button>
+          <button type="button" class="key" data-testid="watch-manage" @click="openTool('feedback')">管理此任务</button>
           <button type="button" class="key locate-key" data-testid="watch-diagnose" :disabled="!focusRow.spec" @click="showPage('scope', true)">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/></svg>定位波形
           </button>
         </header>
-        <div v-if="!history.length || rowCount < 7" class="worker-facts" :class="{ 'facts-large': rowCount < 7 }" data-testid="watch-facts">
+        <div v-if="!history.length || rowCount < 7" class="worker-facts" :class="{ 'facts-large': rowCount < 7 }" data-testid="watch-facts" style="grid-template-columns: 1fr .9fr 1.45fr 1.2fr;">
           <div>
             <span>订阅测量</span>
             <strong>{{ focused.measurement_key }} · {{ focusRow.spec?.feature ?? '未生效' }}</strong>
@@ -265,7 +262,7 @@ const waitingText = computed(() => {
             <small>死区 {{ formatNumber(focused.deadband, 6) }}{{ focusRow.ratio ? '' : ' V' }}</small>
           </div>
           <div>
-            <span>锁定参数 · PID v{{ focused.pid_revision }}</span>
+            <span>PID 参数</span>
             <strong>P {{ formatNumber(focused.kp) }}　I {{ formatNumber(focused.ki) }}　D {{ formatNumber(focused.kd) }}</strong>
             <small>积分上限 {{ formatNumber(focused.i_limit) }}　输出上限 {{ formatNumber(focused.output_limit) }}</small>
           </div>
@@ -274,19 +271,11 @@ const waitingText = computed(() => {
             <strong>{{ focused.chain_type && focused.chain_type !== 'none' ? focused.chain_type.toUpperCase() : '无输出目标' }}</strong>
             <small :title="focused.target_info">{{ focused.target_info || '—' }}</small>
           </div>
-          <div>
-            <span>已处理帧</span>
-            <strong>{{ focused.frames_processed }}</strong>
-            <small>跳过 {{ focused.frames_skipped }}　合并 {{ focused.frames_coalesced }}</small>
-          </div>
         </div>
         <div v-if="!history.length" class="waiting-strip" data-testid="watch-awaiting">
           <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>
           <strong>{{ noData }}</strong>
           <span>{{ waitingText }}</span>
-          <span class="grow"></span>
-          <button v-if="scope.state?.device.state === 'stopped'" type="button" class="key" @click="openTool('device')">查看设备配置</button>
-          <button v-else-if="!focusRow.spec" class="key" @click="openTool('measurements')">检查订阅测量</button>
         </div>
         <div v-else class="history-pair">
           <div class="history-slot">
@@ -322,11 +311,8 @@ const waitingText = computed(() => {
           </div>
         </div>
       </section>
-      <footer class="desk-foot">
-        <span>观察线　偏离 {{ desk.biasGuide ? formatNumber(desk.biasGuide, 2) + ' mV' : '关闭' }}　·　σ {{ desk.sigmaGuide ? formatNumber(desk.sigmaGuide, 2) + ' mV' : '关闭' }}</span>
-        <span v-if="hasRatio">目标与实收 V，偏离与 σ mV · 比值项无单位</span>
-        <span v-if="history.length">缩略图中线为目标 · ±30 mV{{ hasRatio ? ' 或 ±0.03' : '' }}，超出时标注倍数</span>
-        <span class="grow"></span><span>显示采样 · 刷新后清空历史</span>
+      <footer v-if="hasRatio" class="desk-foot">
+        <span>电压项单位 V / mV · 比值项无单位</span>
       </footer>
     </template>
   </section>

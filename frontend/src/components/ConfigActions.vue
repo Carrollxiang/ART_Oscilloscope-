@@ -6,7 +6,6 @@
  */
 import { computed } from 'vue';
 import { asRecord } from '../drafts';
-import { openTool } from '../workspace';
 import {
   configImportBlockedReason,
   deviceValidation,
@@ -59,18 +58,6 @@ const feedbackKind = computed<'missing' | 'empty' | 'tasks' | 'unknown'>(() => {
   return 'unknown';
 });
 const feedbackCount = computed(() => (Array.isArray(feedbackRaw.value) ? feedbackRaw.value.length : 0));
-const feedbackConfigText = computed(() => {
-  switch (feedbackKind.value) {
-    case 'missing':
-      return '文件未提供反馈列表；另存为时若读取到当前运行任务会写入该段，读取失败时保持缺失。';
-    case 'empty':
-      return '文件为显式 []；另存为时改用当前运行任务，读取失败时原样保留 []。';
-    case 'tasks':
-      return '文件含 ' + feedbackCount.value + ' 个任务；另存为时改用当前运行任务。';
-    default:
-      return 'feedback_workers 不是数组（未识别）：另存时原样保留，不做转换。';
-  }
-});
 
 const otherKeys = computed(() =>
   topLevelKeys.value.filter((key) => !['channels', 'device', 'measurements', 'feedback_workers'].includes(key)),
@@ -278,99 +265,27 @@ const fileWorkers = computed(() => {
 </script>
 
 <template>
-  <div class="tools-grid config-manager" data-testid="config-panel">
-    <article class="surface tool-pane">
-      <header class="instrument-bar grain">
-        <h2>配置文件</h2>
-        <span class="quiet" data-testid="config-source" :data-source="sourceRaw">{{ sourceText }}</span>
-        <span class="grow"></span>
-        <span class="quiet" data-testid="config-loaded-at">读取于 {{ formatDateTime(scope.configLoadedAt) }}</span>
-      </header>
-      <div class="scroll-pane file-draft" data-testid="config-draft-summary">
-        <div class="section-line"><h3>将另存的草稿</h3></div>
-        <div class="file-row">
-          <strong>设备</strong>
-          <div>{{ scope.deviceDraft.params.device_name || '—' }} · {{ scope.deviceDraft.params.ai_channels || '—' }}
-            <p class="quiet mono">{{ scope.deviceDraft.config.sample_rate ?? '—' }} Sa/s · {{ scope.deviceDraft.config.record_length ?? '—' }} 点</p>
-          </div>
-          <button class="inline-key" @click="openTool('device')">核对设备 ↗</button>
+  <div class="tool-stack" data-testid="config-panel">
+    <!-- 独立主操作条：重要按钮单独置顶放大，不再萎缩在底栏 -->
+    <section class="surface action-bar config-action-bar" aria-label="配置文件操作">
+      <div class="action-bar-meta">
+        <h2>配置文件操作</h2>
+        <div class="action-bar-sub">
+          <span data-testid="config-source" :data-source="sourceRaw">{{ sourceText }}</span>
+          <span aria-hidden="true"> · </span>
+          <span data-testid="config-restore-target-summary">
+            测量 {{ scope.measurementDraft.length }} 项 · 反馈 {{ feedbackKind === 'tasks' ? feedbackCount + ' 个任务' : feedbackKind === 'empty' ? '显式 []' : feedbackKind === 'missing' ? '未提供' : '未识别' }}
+          </span>
+          <span v-if="saveHint" class="warning" data-testid="config-save-hint"> · {{ saveHint }}</span>
+          <span v-else class="sr-only" data-testid="config-save-hint"></span>
+          <span v-if="restoreHint && restoreHint !== saveHint" class="warning" data-testid="config-restore-hint"> · {{ restoreHint }}</span>
+          <span v-else class="sr-only" data-testid="config-restore-hint"></span>
         </div>
-        <div class="file-row">
-          <strong>测量</strong>
-          <div>{{ scope.measurementDraft.length }} 项测量
-            <p class="quiet">{{ scope.state?.measurement.known ? '当前生效 ' + scope.state.measurement.specs.length + ' 项 · v' + scope.state.measurement.revision : '生效版本未知' }}</p>
-          </div>
-          <button class="inline-key" @click="openTool('measurements')">核对测量 ↗</button>
-        </div>
-        <div class="file-row">
-          <strong>反馈</strong>
-          <div>
-            <span data-testid="config-feedback-workers">{{ feedbackConfigText }}</span>
-            <p class="quiet" data-testid="config-feedback-source">{{ feedbackSourceText }}</p>
-          </div>
-          <button class="inline-key" @click="openTool('feedback')">查看运行任务 ↗</button>
-        </div>
-        <p data-testid="config-feedback-note" class="file-note">反馈任务管理里的增删与参数修改只作用于运行任务，不会改写这里显示的文件内容。另存为时 <code>feedback_workers</code> 取自当前运行任务（含面板里改过的目标 device_id/IP/端口、PID 与任务增删）；只有读取当前运行任务失败时才沿用文件里的列表。</p>
-        <div class="section-line">
-          <h3>保留的文件内容</h3>
-          <span class="quiet" data-testid="config-top-keys">{{ topLevelKeys.length }} 个顶层字段</span>
-        </div>
-        <dl class="facts">
-          <dt>通道配置</dt><dd data-testid="config-channels">{{ channelsCount === null ? '—' : channelsCount + ' 项' }}</dd>
-          <dt>额外字段</dt><dd class="mono" data-testid="config-extra-keys">{{ otherKeys.join(' · ') || '无' }}</dd>
-          <dt>全部字段</dt><dd class="mono" data-testid="config-top-keys-list">{{ topLevelKeys.join(' · ') || '—' }}</dd>
-        </dl>
-        <p v-if="sourceRaw === 'missing'" class="warn-box" data-testid="config-missing-notice">未找到服务端配置文件。另存为只导出当前草稿文件，不创建也不改写默认用户配置。</p>
-        <p v-else-if="sourceRaw === 'unread' && !scope.configLoading" class="warn-box" data-testid="config-unread-notice">尚未读到配置。重新读取成功后才可另存为。</p>
       </div>
-      <div
-        v-show="feedback.phase !== 'idle'" class="result-box"
-        :class="`result-${feedback.phase}`"
-        data-testid="config-status"
-        :data-phase="feedback.phase"
-        role="status"
-        aria-live="polite"
-      >
-          <div class="result-head">
-            <span class="result-badge">{{ phaseLabel }}</span>
-            <span v-if="feedback.phase === 'pending'" class="result-meta mono" data-testid="config-pending-request">
-              请求 #{{ feedback.localRequestId }} · 等待校验与写入…
-            </span>
-            <span v-else class="result-meta mono">
-              <template v-if="feedback.source">来源 {{ feedback.source }}</template>
-              <template v-if="feedback.errorCode"> · {{ feedback.errorCode }}</template>
-              <template v-if="feedback.httpStatus !== null"> · HTTP {{ feedback.httpStatus }}</template>
-            </span>
-          </div>
-          <p class="result-message">{{ feedback.message }}</p>
-
-        <p v-if="feedback.phase === 'saved'" class="result-note">已写入文件，未应用到设备、测量或反馈。</p>
-        <p v-else-if="feedback.phase === 'reloaded'" class="result-note">已回填设备与测量草稿，未自动应用。</p>
-        <p v-else-if="feedback.phase === 'failed' || feedback.phase === 'unknown'" class="result-note">保留了本页草稿，未自动重试。请核对文件内容。</p>
-      </div>
-      <div
-        v-show="importState.phase !== 'idle'"
-        class="result-box"
-        :class="`result-${importClass}`"
-        data-testid="config-import-status"
-        :data-phase="importState.phase"
-        role="status"
-        aria-live="polite"
-      >
-        <div class="result-head">
-          <span class="result-badge">{{ importPhaseLabel }}</span>
-          <span class="result-meta mono" data-testid="config-import-file-name">{{ importState.fileName }}</span>
-        </div>
-        <p class="result-message" data-testid="config-import-message">{{ importState.message }}</p>
-        <p v-if="importApplied" class="result-note">
-          自动应用顺序：设备 → 测量 → 反馈。真实反馈目标保持暂停，需人工放行；用户配置文件不会被改写。
-        </p>
-      </div>
-      <footer class="pane-foot">
-        <span data-testid="config-save-hint" :class="{ warning: saveHint }">{{ saveHint || '重读会替换当前设备与测量草稿' }}</span>
-        <span class="grow"></span>
+      <span class="grow"></span>
+      <div class="action-bar-buttons">
         <label
-          class="key file-key"
+          class="key file-key action-secondary"
           :class="{ blocked: importHint !== '' }"
           data-testid="config-import"
           :title="importHint || '选择本机 JSON 配置：替换草稿后自动应用设备、测量与反馈'"
@@ -385,42 +300,66 @@ const fileWorkers = computed(() => {
             @change="onImportFile"
           />
         </label>
-        <button class="key" data-testid="config-reload" :disabled="!canReload" @click="onReload">{{ scope.configLoading ? '读取中…' : '重新读取配置' }}</button>
-        <button class="key locate-key" data-testid="config-save" :disabled="!canSave" @click="onSave">{{ pending ? '另存中…' : '另存为…' }}</button>
-      </footer>
-    </article>
+        <button class="key action-secondary" data-testid="config-reload" :disabled="!canReload" @click="onReload">
+          {{ scope.configLoading ? '读取中…' : '重新读取配置' }}
+        </button>
+        <button class="key action-secondary" data-testid="config-restore-draft" :disabled="!canRestore" @click="onRestoreDraft">
+          {{ restorePending ? '正在恢复…' : feedbackKind === 'empty' ? '应用测量并清空反馈' : '应用测量与反馈' }}
+        </button>
+        <button class="key action-primary" data-testid="config-save" :disabled="!canSave" @click="onSave">
+          {{ pending ? '另存中…' : '另存为…' }}
+        </button>
+      </div>
+    </section>
 
-    <article class="surface tool-pane" data-testid="config-restore-block">
-      <header class="instrument-bar grain">
-        <h2>恢复到当前服务</h2>
-        <span class="grow"></span>
-        <span class="quiet" data-testid="config-restore-target-summary">
-          测量 {{ scope.measurementDraft.length }} 项 · 反馈 {{ feedbackKind === 'tasks' ? feedbackCount + ' 个任务' : feedbackKind === 'empty' ? '显式 []' : feedbackKind === 'missing' ? '未提供' : '未识别' }}
-        </span>
-      </header>
-      <div class="restore-preview">
-        <div class="section-line"><span class="step-index">1</span><h3>提交当前测量草稿</h3></div>
-        <p class="quiet">测量生效后，服务端使用实际生效版本恢复反馈。测量失败时不会投递反馈。</p>
-        <div class="section-line"><span class="step-index">2</span><h3>恢复文件中的反馈任务</h3></div>
-        <p v-if="feedbackKind === 'empty'" class="warn-box" data-testid="config-empty-risk"><strong>反馈列表为空。</strong>恢复将清空运行中的反馈任务。</p>
-        <p v-else-if="feedbackKind === 'missing'" class="quiet">文件未提供反馈任务列表，恢复时不投递此批次。</p>
-        <p v-else-if="feedbackKind === 'unknown'" class="warn-box">反馈列表格式未识别，提交时将保留原始内容。</p>
-        <p v-else class="quiet">成功后用下表替换当前任务。真实目标保持暂停，需在反馈任务管理中人工放行。</p>
-      </div>
-      <div class="scroll-pane restore-workers">
-        <table v-if="fileWorkers.length" class="instrument-table" data-testid="config-worker-preview">
-          <caption class="sr-only">配置文件中的反馈任务</caption>
-          <thead><tr><th>任务</th><th>订阅测量</th><th>目标值</th><th>输出链路</th></tr></thead>
-          <tbody>
-            <tr v-for="(w, index) in fileWorkers" :key="index">
-              <td>{{ w.id }}</td><td>{{ w.tag }}</td><td>{{ w.value }}</td>
-              <td>{{ w.chain }} <span class="quiet">{{ w.address }}</span></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+    <!-- 回执区：仅在发生操作后出现 -->
+    <div
+      v-show="feedback.phase !== 'idle' || importState.phase !== 'idle' || restore.phase !== 'idle'"
+      class="config-receipts"
+    >
       <div
-        v-show="restore.phase !== 'idle'" class="result-box"
+        v-show="feedback.phase !== 'idle'"
+        class="result-box"
+        :class="`result-${feedback.phase}`"
+        data-testid="config-status"
+        :data-phase="feedback.phase"
+        role="status"
+        aria-live="polite"
+      >
+        <div class="result-head">
+          <span class="result-badge">{{ phaseLabel }}</span>
+          <span v-if="feedback.phase === 'pending'" class="result-meta mono" data-testid="config-pending-request">
+            请求 #{{ feedback.localRequestId }}
+          </span>
+          <span v-else class="result-meta mono">
+            <template v-if="feedback.source">{{ feedback.source }}</template>
+            <template v-if="feedback.errorCode"> · {{ feedback.errorCode }}</template>
+            <template v-if="feedback.httpStatus !== null"> · HTTP {{ feedback.httpStatus }}</template>
+          </span>
+        </div>
+        <p class="result-message">{{ feedback.message }}</p>
+      </div>
+
+      <div
+        v-show="importState.phase !== 'idle'"
+        class="result-box"
+        :class="`result-${importClass}`"
+        data-testid="config-import-status"
+        :data-phase="importState.phase"
+        role="status"
+        aria-live="polite"
+      >
+        <div class="result-head">
+          <span class="result-badge">{{ importPhaseLabel }}</span>
+          <span class="result-meta mono" data-testid="config-import-file-name">{{ importState.fileName }}</span>
+        </div>
+        <p class="result-message" data-testid="config-import-message">{{ importState.message }}</p>
+        <p v-if="importApplied" class="result-note">真实反馈目标保持暂停，需人工放行。</p>
+      </div>
+
+      <div
+        v-show="restore.phase !== 'idle'"
+        class="result-box"
         :class="`result-${restore.phase}`"
         data-testid="config-restore-status"
         :data-phase="restore.phase"
@@ -432,33 +371,91 @@ const fileWorkers = computed(() => {
         aria-live="polite"
       >
         <div class="result-head">
-            <span class="result-badge">{{ restoreOutcomeLabel }}</span>
-            <span v-if="restore.phase === 'pending'" class="result-meta mono" data-testid="config-restore-pending-request">
-              请求 #{{ restore.localRequestId }} · 等待恢复回执…
-            </span>
-            <span v-else class="result-meta mono">
-              <template v-if="restore.restoreId !== null">restore #{{ restore.restoreId }}</template>
-              <template v-if="restore.outcome"> · outcome {{ restore.outcome }}</template>
-              <template v-if="restore.measurementRevision !== null"> · revision v{{ restore.measurementRevision }}</template>
-              <template v-if="restore.errorCode"> · {{ restore.errorCode }}</template>
-              <template v-if="restore.httpStatus !== null"> · HTTP {{ restore.httpStatus }}</template>
-            </span>
-          </div>
-          <p class="result-message" data-testid="config-restore-message">{{ restore.message }}</p>
-          <div class="restore-split">
-            <span class="restore-part" data-testid="config-restore-measurement">{{ restoreMeasurementText() }}</span>
-            <span class="restore-part" data-testid="config-restore-feedback">{{ restoreFeedbackText() }}</span>
-          </div>
-        <p v-if="restore.phase === 'cancelled'" class="result-note">旧反馈批次未投递，未自动重试。</p>
-        <p v-else-if="['partial','failed','unknown'].includes(restore.phase)" class="result-note">未自动重试。请核对测量版本与反馈列表。</p>
+          <span class="result-badge">{{ restoreOutcomeLabel }}</span>
+          <span v-if="restore.phase === 'pending'" class="result-meta mono" data-testid="config-restore-pending-request">
+            请求 #{{ restore.localRequestId }}
+          </span>
+          <span v-else class="result-meta mono">
+            <template v-if="restore.restoreId !== null">restore #{{ restore.restoreId }}</template>
+            <template v-if="restore.outcome"> · {{ restore.outcome }}</template>
+            <template v-if="restore.measurementRevision !== null"> · v{{ restore.measurementRevision }}</template>
+            <template v-if="restore.errorCode"> · {{ restore.errorCode }}</template>
+            <template v-if="restore.httpStatus !== null"> · HTTP {{ restore.httpStatus }}</template>
+          </span>
+        </div>
+        <p class="result-message" data-testid="config-restore-message">{{ restore.message }}</p>
+        <div class="restore-split">
+          <span class="restore-part" data-testid="config-restore-measurement">{{ restoreMeasurementText() }}</span>
+          <span class="restore-part" data-testid="config-restore-feedback">{{ restoreFeedbackText() }}</span>
+        </div>
       </div>
-      <footer class="pane-foot">
-        <span data-testid="config-restore-hint" :class="{ warning: restoreHint }">{{ restoreHint || '不应用设备，不写入文件，不自动放行输出' }}</span>
-        <span class="grow"></span>
-        <button class="key" data-testid="config-restore-draft" :disabled="!canRestore" @click="onRestoreDraft">
-          {{ restorePending ? '正在恢复…' : feedbackKind === 'empty' ? '应用测量并清空反馈' : '应用测量与反馈' }}
-        </button>
-      </footer>
-    </article>
+    </div>
+
+    <!-- 双栏核心内容：清爽概览 + 文件中的反馈任务预览 -->
+    <div class="tools-grid config-manager">
+      <article class="surface tool-pane">
+        <header class="instrument-bar grain">
+          <h2>当前草稿概览</h2>
+          <span class="grow"></span>
+          <span class="quiet mono" data-testid="config-loaded-at">{{ formatDateTime(scope.configLoadedAt) }}</span>
+        </header>
+        <div class="scroll-pane file-draft" data-testid="config-draft-summary">
+          <div class="file-row">
+            <strong>采集设备</strong>
+            <div>
+              <div>{{ scope.deviceDraft.params.device_name || '—' }} · <span class="mono">{{ scope.deviceDraft.params.ai_channels || '—' }}</span></div>
+              <p class="quiet mono">{{ scope.deviceDraft.config.sample_rate ?? '—' }} Sa/s · {{ scope.deviceDraft.config.record_length ?? '—' }} 点</p>
+            </div>
+          </div>
+          <div class="file-row">
+            <strong>测量定义</strong>
+            <div>
+              <div>{{ scope.measurementDraft.length }} 项草稿</div>
+              <p class="quiet">{{ scope.state?.measurement.known ? '当前生效 ' + scope.state.measurement.specs.length + ' 项 · v' + scope.state.measurement.revision : '生效版本未知' }}</p>
+            </div>
+          </div>
+          <div class="file-row">
+            <strong>反馈任务</strong>
+            <div>
+              <div data-testid="config-feedback-workers">{{ feedbackKind === 'tasks' ? feedbackCount + ' 个文件任务' : feedbackKind === 'empty' ? '文件显式为空 []' : feedbackKind === 'missing' ? '文件未提供反馈列表' : '未识别格式' }}</div>
+              <p class="quiet" data-testid="config-feedback-source">{{ feedbackSourceText }}</p>
+            </div>
+          </div>
+          <p v-if="sourceRaw === 'missing'" class="warn-box" data-testid="config-missing-notice">未找到服务端配置文件，另存为将导出当前草稿。</p>
+          <p v-else-if="sourceRaw === 'unread' && !scope.configLoading" class="warn-box" data-testid="config-unread-notice">尚未读到配置，请先重新读取。</p>
+          <span class="sr-only" data-testid="config-top-keys">{{ topLevelKeys.length }}</span>
+          <span class="sr-only" data-testid="config-channels">{{ channelsCount === null ? '—' : channelsCount + ' 项' }}</span>
+          <span class="sr-only" data-testid="config-extra-keys">{{ otherKeys.join(' · ') || '无' }}</span>
+          <span class="sr-only" data-testid="config-top-keys-list">{{ topLevelKeys.join(' · ') || '—' }}</span>
+        </div>
+      </article>
+
+      <article class="surface tool-pane" data-testid="config-restore-block">
+        <header class="instrument-bar grain">
+          <h2>文件中的反馈任务</h2>
+          <span class="grow"></span>
+          <span class="quiet">恢复后真实目标保持暂停</span>
+        </header>
+        <p v-if="feedbackKind === 'empty'" class="warn-box" style="margin: 12px 16px;" data-testid="config-empty-risk">
+          <strong>反馈列表为空：</strong>点击「应用测量并清空反馈」将清空运行中的反馈任务。
+        </p>
+        <p v-else-if="feedbackKind === 'missing'" class="empty-note">文件未提供反馈任务列表，恢复时保留既有任务。</p>
+        <p v-else-if="feedbackKind === 'unknown'" class="warn-box" style="margin: 12px 16px;">反馈列表格式未识别，提交时保留原值。</p>
+        <div v-else class="scroll-pane restore-workers">
+          <table v-if="fileWorkers.length" class="instrument-table" data-testid="config-worker-preview">
+            <caption class="sr-only">配置文件中的反馈任务</caption>
+            <thead><tr><th>任务</th><th>订阅测量</th><th>目标值</th><th>输出链路</th></tr></thead>
+            <tbody>
+              <tr v-for="(w, index) in fileWorkers" :key="index">
+                <td class="mono">{{ w.id }}</td>
+                <td class="mono">{{ w.tag }}</td>
+                <td class="mono">{{ w.value }}</td>
+                <td>{{ w.chain }} <span class="quiet mono">{{ w.address }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </div>
   </div>
 </template>
