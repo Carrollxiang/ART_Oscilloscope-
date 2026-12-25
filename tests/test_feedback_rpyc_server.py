@@ -1,7 +1,6 @@
 """真实 loopback RPyC，运行线程与无硬件 worker 的集成验证。"""
 
 import asyncio
-import json
 import socket
 import threading
 import time
@@ -19,17 +18,8 @@ from scope.io.feedback_worker import FeedbackConfig
 from scope.runtime import DropStrategy, EventBus, PidConfig
 
 
-TOKEN = "test-only-feedback-token-never-use-in-production"
-
-
-@pytest.fixture(autouse=True)
-def clean_environment(monkeypatch):
-    for name in ("WRITE_TOKEN", "SETPOINT_LIMITS", "CERT", "KEY", "CLIENT_CA"):
-        monkeypatch.delenv("SCOPE_RPYC_" + name, raising=False)
-
-
 @pytest.fixture
-def runtime(request):
+def runtime():
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
@@ -48,11 +38,7 @@ def runtime(request):
         return asyncio.create_task(consumer.run())
 
     task = run(setup())
-    env = getattr(request, "param", {
-        "SCOPE_RPYC_WRITE_TOKEN": TOKEN,
-        "SCOPE_RPYC_SETPOINT_LIMITS": json.dumps({"w1": [-4, 10], "missing": [0, 1]}),
-    })
-    service = FeedbackRpycServer(control, manager, loop, port=0, timeout=1, environ=env)
+    service = FeedbackRpycServer(control, manager, loop, port=0, timeout=1)
     assert service.start()
     state = SimpleNamespace(loop=loop, run=run, service=service, manager=manager,
                             control=control, consumer=consumer, task=task)
@@ -83,7 +69,7 @@ def test_list_get_set_and_paused_state(runtime):
         assert workers["ok"] and len(workers["workers"]) == 1
         assert workers["workers"][0]["worker_id"] == "w1"
         runtime.run(runtime.manager.pause_worker("w1"))
-        result = conn.root.set_feedback_setpoint("w1", 10.0, TOKEN)
+        result = conn.root.set_feedback_setpoint("w1", 10.0)
         assert result["ok"] and result["preset_value"] == 10
         assert result["previous_value"] == 0.8
         assert result["status"] == "paused"
@@ -91,20 +77,20 @@ def test_list_get_set_and_paused_state(runtime):
         worker = conn.root.get_feedback_worker("w1")["worker"]
         assert worker["preset_value"] == 10 and worker["status"] == "paused"
         assert worker["max_error_ratio"] == 0.3
-        assert not conn.root.set_feedback_setpoint("w1", 10, TOKEN)["changed"]
+        assert not conn.root.set_feedback_setpoint("w1", 10)["changed"]
 
 
 @pytest.mark.parametrize("value", [True, None, "2.0", float("inf"), float("nan"), 10**400])
 def test_remote_invalid_values(runtime, value):
     with connect(runtime) as conn:
-        assert conn.root.set_feedback_setpoint("w1", value, TOKEN)["error"] == "invalid_value"
+        assert conn.root.set_feedback_setpoint("w1", value)["error"] == "invalid_value"
         assert conn.root.get_feedback_worker("w1")["worker"]["preset_value"] == 0.8
 
 
 def test_missing_worker_and_narrow_service(runtime):
     with connect(runtime) as conn:
         assert conn.root.get_feedback_worker("missing")["error"] == "worker_not_found"
-        assert conn.root.set_feedback_setpoint("missing", 1, TOKEN)["error"] == "worker_not_found"
+        assert conn.root.set_feedback_setpoint("missing", 1)["error"] == "worker_not_found"
         assert conn.root.get_feedback_worker(123)["error"] == "invalid_value"
         assert conn.root.get_feedback_worker(None)["error"] == "invalid_value"
         for name in ("_manager", "get_config", "pause_worker", "__dict__"):
@@ -115,7 +101,7 @@ def test_missing_worker_and_narrow_service(runtime):
 def test_multiple_hosts_last_applied_wins(runtime):
     def set_value(value):
         with connect(runtime) as conn:
-            result = conn.root.set_feedback_setpoint("w1", value, TOKEN)
+            result = conn.root.set_feedback_setpoint("w1", value)
             return result["ok"], result["preset_value"]
 
     with ThreadPoolExecutor(max_workers=5) as executor:
@@ -123,7 +109,7 @@ def test_multiple_hosts_last_applied_wins(runtime):
     assert all(ok for ok, _ in results)
     assert runtime.consumer.metrics["commands_skipped"] == 0
     with connect(runtime) as conn:
-        assert conn.root.set_feedback_setpoint("w1", -4, TOKEN)["ok"]
+        assert conn.root.set_feedback_setpoint("w1", -4)["ok"]
         assert conn.root.get_feedback_worker("w1")["worker"]["preset_value"] == -4
 
 
@@ -132,7 +118,7 @@ def test_timeout_is_unknown_and_does_not_cancel_command(runtime):
     runtime.run(asyncio.sleep(0.06))
     runtime.service._timeout = 0.02
     with connect(runtime) as conn:
-        result = conn.root.set_feedback_setpoint("w1", 9, TOKEN)
+        result = conn.root.set_feedback_setpoint("w1", 9)
         assert result["error"] == "timeout" and result["outcome"] == "unknown"
         request_id = result["request_id"]
         command = runtime.consumer._queue.get_nowait()
@@ -149,7 +135,7 @@ def test_queue_full_and_shutdown(runtime):
     for _ in range(32):
         runtime.control.submit("pause", "w1")
     with connect(runtime) as conn:
-        assert conn.root.set_feedback_setpoint("w1", 9, TOKEN)["error"] == "queue_full"
+        assert conn.root.set_feedback_setpoint("w1", 9)["error"] == "queue_full"
     runtime.service.stop()
     assert not runtime.service._thread.is_alive()
     assert runtime.service._set("w1", 3)["error"] == "service_stopping"
@@ -181,7 +167,7 @@ def test_stop_completes_pending_wait_and_prevents_delayed_start(runtime, monkeyp
 
     monkeypatch.setattr(runtime.control, "submit", submit)
     with ThreadPoolExecutor(max_workers=1) as executor:
-        waiting = executor.submit(runtime.service._set, "w1", 5, TOKEN)
+        waiting = executor.submit(runtime.service._set, "w1", 5)
         assert submitted.wait(1)
         runtime.service.stop()
         assert waiting.result(timeout=1)["error"] == "service_stopping"
@@ -224,8 +210,6 @@ def test_application_lifecycle_keeps_rpyc_setpoint_and_backend_status_without_fr
     from scope.application import ScopeApplication
     from scope.io.feedback_worker import FeedbackWorker
 
-    monkeypatch.setenv("SCOPE_RPYC_WRITE_TOKEN", TOKEN)
-    monkeypatch.setenv("SCOPE_RPYC_SETPOINT_LIMITS", '{"w_local":[0,5]}')
     monkeypatch.setattr(
         FeedbackWorker, "_create_sender",
         lambda self: (_ for _ in ()).throw(AssertionError("没有配置真实输出目标")),
@@ -252,7 +236,7 @@ def test_application_lifecycle_keeps_rpyc_setpoint_and_backend_status_without_fr
         assert added.completion.result(timeout=3)["ok"]
         assert ready.wait(2)
         with rpyc.connect("127.0.0.1", app._rpyc_server.port) as conn:
-            result = conn.root.set_feedback_setpoint("w_local", 5, TOKEN)
+            result = conn.root.set_feedback_setpoint("w_local", 5)
             assert result["ok"]
             assert result["preset_value"] == 5 and result["max_error_ratio"] == 0.3
             deadline = time.monotonic() + 3
@@ -280,94 +264,45 @@ def test_application_lifecycle_keeps_rpyc_setpoint_and_backend_status_without_fr
     assert not app._rpyc_server._thread.is_alive()
 
 
-@pytest.mark.parametrize("runtime", [
-    {},
-    {"SCOPE_RPYC_WRITE_TOKEN": TOKEN},
-    {"SCOPE_RPYC_WRITE_TOKEN": "short", "SCOPE_RPYC_SETPOINT_LIMITS": '{"w1":[0,1]}'},
-    *[{"SCOPE_RPYC_WRITE_TOKEN": TOKEN, "SCOPE_RPYC_SETPOINT_LIMITS": limits}
-      for limits in ('not json', '[]', '{"w1":[1,0]}', '{"w1":[false,1]}',
-                     '{"w1":[0,Infinity]}', '{"w1":[0]}')],
-], indirect=True)
-def test_missing_or_malformed_policy_is_read_only(runtime):
-    with connect(runtime) as conn:
-        assert conn.root.list_feedback_workers()["ok"]
-        assert conn.root.set_feedback_setpoint("w1", 1, TOKEN)["error"] == "read_only"
-    assert runtime.consumer.metrics["commands_received"] == 0
-
-
-def test_token_and_worker_scope_checked_before_enqueue(runtime, caplog):
+def test_invalid_write_rejected_before_enqueue_with_audit_log(runtime, caplog):
     import logging
 
     caplog.set_level(logging.INFO)
     with connect(runtime) as conn:
-        assert conn.root.set_feedback_setpoint("w1", 1)["error"] == "unauthorized"
-        for token in ("bad-token", 123, True, "令牌", None):
-            assert conn.root.set_feedback_setpoint("w1", 1, token)["error"] == "unauthorized"
-        assert conn.root.set_feedback_setpoint("w2", 1, TOKEN)["error"] == "forbidden"
-        for value in (-4.00001, 11):
-            assert conn.root.set_feedback_setpoint("w1", value, TOKEN)["error"] == "out_of_range"
+        for worker_id, value in ((123, 1), ("", 1), ("w1", True), ("w1", "2.0"), ("w1", None)):
+            assert conn.root.set_feedback_setpoint(worker_id, value)["error"] == "invalid_value"
         assert runtime.consumer.metrics["commands_received"] == 0
         assert conn.root.get_feedback_worker("w1")["worker"]["preset_value"] == 0.8
-        result = conn.root.set_feedback_setpoint("w1", 10, TOKEN)
+        result = conn.root.set_feedback_setpoint("w1", 10)
         assert result["ok"] and result["max_error_ratio"] == 0.3
         assert result["request_id"] in caplog.text
         assert "previous=0.8 requested=10.0" in caplog.text
-    assert "bad-token" not in caplog.text and TOKEN not in caplog.text
 
 
-@pytest.mark.parametrize("host,env", [
-    ("0.0.0.0", {}), ("192.0.2.1", {"SCOPE_RPYC_WRITE_TOKEN": TOKEN}),
-    ("127.0.0.1", {"SCOPE_RPYC_CERT": "missing.pem"}),
-    ("0.0.0.0", {"SCOPE_RPYC_CERT": "missing.pem", "SCOPE_RPYC_KEY": "missing.key",
-                 "SCOPE_RPYC_CLIENT_CA": "missing-ca.pem"}),
-])
-def test_no_listener_without_required_tls(runtime, host, env, monkeypatch):
-    def forbidden(*args, **kwargs):
-        pytest.fail("must reject before binding")
+def test_non_loopback_listener_binds_plaintext(runtime, monkeypatch):
+    """非回环监听不再要求 TLS：只校验传给 ThreadedServer 的 hostname 与无 authenticator。"""
+    created = {}
 
-    monkeypatch.setattr("scope.io.feedback_rpyc_server.ThreadedServer", forbidden)
-    server = FeedbackRpycServer(runtime.control, runtime.manager, runtime.loop,
-                                host=host, port=0, environ=env)
-    assert not server.start()
+    class FakeServer:
+        active = False
 
+        def __init__(self, service, hostname=None, port=None, **kwargs):
+            created["hostname"] = hostname
+            created["port"] = port
+            created["kwargs"] = kwargs
+            self.port = 0
 
-def test_mutual_tls_on_loopback(runtime, tmp_path):
-    """临时 CA 和独立证书仅用于离线双向 TLS 握手，不依赖现场证书。"""
-    import ssl
+        def _listen(self):
+            pass
 
-    import trustme
+        def close(self):
+            pass
 
-    ca = trustme.CA()
-    server_id = ca.issue_cert("127.0.0.1")
-    client_id = ca.issue_cert("test-client")
-    cert, key = str(tmp_path / "test.pem"), str(tmp_path / "test.key")
-    ca_file = str(tmp_path / "test-ca.pem")
-    ca.cert_pem.write_to_path(ca_file)
-    server_id.cert_chain_pems[0].write_to_path(cert)
-    server_id.private_key_pem.write_to_path(key)
-    server = FeedbackRpycServer(runtime.control, runtime.manager, runtime.loop, port=0, environ={
-        "SCOPE_RPYC_CERT": cert, "SCOPE_RPYC_KEY": key, "SCOPE_RPYC_CLIENT_CA": ca_file,
-        "SCOPE_RPYC_WRITE_TOKEN": TOKEN, "SCOPE_RPYC_SETPOINT_LIMITS": '{"w1":[0,5]}',
-    })
+    monkeypatch.setattr("scope.io.feedback_rpyc_server.ThreadedServer", FakeServer)
+    server = FeedbackRpycServer(
+        runtime.control, runtime.manager, runtime.loop, host="0.0.0.0", port=0,
+    )
     assert server.start()
-    try:
-        ctx = ssl.create_default_context(cafile=ca_file)
-
-        def tls_connect():
-            sock = socket.create_connection(("127.0.0.1", server.port), timeout=3)
-            tls = ctx.wrap_socket(sock, server_hostname="127.0.0.1")
-            return rpyc.connect_stream(rpyc.SocketStream(tls), config={"sync_request_timeout": 3})
-
-        with pytest.raises((OSError, EOFError)):
-            with tls_connect() as conn:
-                conn.root.list_feedback_workers()
-        client_id.configure_cert(ctx)
-        with tls_connect() as conn:
-            assert conn.root.list_feedback_workers()["ok"]
-            assert conn.root.set_feedback_setpoint("w1", 2)["error"] == "unauthorized"
-            assert conn.root.set_feedback_setpoint("w1", 2, TOKEN)["ok"]
-            server.stop()
-            with pytest.raises((EOFError, OSError)):
-                conn.root.list_feedback_workers()
-    finally:
-        server.stop()
+    assert created["hostname"] == "0.0.0.0"
+    assert "authenticator" not in created["kwargs"]
+    assert "allow_pickle" in created["kwargs"]["protocol_config"]

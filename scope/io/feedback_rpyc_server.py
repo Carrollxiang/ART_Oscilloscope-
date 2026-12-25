@@ -1,19 +1,18 @@
-"""示波器进程内的窄 RPyC 控制服务；业务修改仍通过 EventBus。"""
+"""示波器进程内的窄 RPyC 控制服务；业务修改仍通过 EventBus。
+
+TLS 与写令牌已移除（2026-12-25）：服务默认监听回环地址，`--rpyc-host` 可把明文
+监听开放到局域网，写入不再校验令牌或 worker 范围。核心的输出许可、误差保护、
+输出/积分限幅与无效测量暂停不受影响。只开放下列三个 exposed 方法。
+"""
 
 from __future__ import annotations
 
 import asyncio
-import ipaddress
-import json
 import logging
-import os
-import secrets
-import ssl
 import threading
 from concurrent.futures import TimeoutError
 
 import rpyc
-from rpyc.utils.authenticators import AuthenticationError
 from rpyc.utils.server import ThreadedServer
 
 from .feedback_control import FeedbackControl
@@ -27,75 +26,16 @@ DEFAULT_RPYC_HOST = "127.0.0.1"
 DEFAULT_RPYC_PORT = 18864
 
 
-def _tls_authenticator(host, env):
-    """回环之外强制双向 TLS，证书配置错误时禁止退回明文。"""
-    cert, key, ca = (env.get("SCOPE_RPYC_" + name) for name in ("CERT", "KEY", "CLIENT_CA"))
-    if not any((cert, key, ca)) and ipaddress.ip_address(host).is_loopback:
-        return None
-    if not all((cert, key, ca)):
-        raise ValueError("非回环监听需要 SCOPE_RPYC_CERT、SCOPE_RPYC_KEY、SCOPE_RPYC_CLIENT_CA")
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.verify_mode = ssl.CERT_REQUIRED
-    context.load_verify_locations(cafile=ca)
-    context.load_cert_chain(cert, key, password=b"")
-
-    def authenticate(sock):
-        try:
-            # wrap_socket 会转移句柄所有权。保留 ThreadedServer 跟踪的原始
-            # socket，确保 stop() 的 shutdown 也会唤醒 TLS 连接和握手线程。
-            with sock.dup() as transport:
-                transport.settimeout(5)
-                wrapped = context.wrap_socket(transport, server_side=True)
-            wrapped.settimeout(None)
-            return wrapped, wrapped.getpeercert()
-        except OSError as exc:
-            raise AuthenticationError("客户端 TLS 认证失败") from exc
-
-    return authenticate
-
-
-def _write_policy(env):
-    """每个 worker 的设定值范围均需明确授权，未配置时只读。"""
-    token = env.get("SCOPE_RPYC_WRITE_TOKEN", "")
-    if not token:
-        return "", {}
-    if not token.isascii() or not token.isprintable() or " " in token or len(token) < 32:
-        raise ValueError("invalid write token")
-    limits = json.loads(env.get("SCOPE_RPYC_SETPOINT_LIMITS", "{}"))
-    if not isinstance(limits, dict) or not limits:
-        raise ValueError("missing write limits")
-    ranges = {}
-    for worker_id, bounds in limits.items():
-        if not worker_id or not isinstance(bounds, list) or len(bounds) != 2:
-            raise ValueError("invalid write limits")
-        lo, hi = map(normalize_setpoint, bounds)
-        if lo > hi:
-            raise ValueError("reversed write limits")
-        ranges[worker_id] = (lo, hi)
-    return token, ranges
-
-
 class FeedbackRpycServer:
     def __init__(
         self, control: FeedbackControl, manager: FeedbackManager,
         loop: asyncio.AbstractEventLoop, host=DEFAULT_RPYC_HOST,
-        port=DEFAULT_RPYC_PORT, timeout: float = 3.0, *, environ=None,
+        port=DEFAULT_RPYC_PORT, timeout: float = 3.0,
     ):
         self._control = control
         self._manager = manager
         self._loop = loop
         self.host = "127.0.0.1" if host == "localhost" else host
-        env = os.environ if environ is None else environ
-        self._tls_error = None
-        try:
-            self._authenticator = _tls_authenticator(self.host, env)
-        except (OSError, ValueError) as exc:
-            self._tls_error = str(exc)
-        try:
-            self._write_token, self._limits = _write_policy(env)
-        except (ValueError, RecursionError):
-            logger.error("RPyC 写令牌或设定值范围配置无效，服务只读")
-            self._write_token, self._limits = "", {}
         self.port = port
         self._timeout = timeout
         self._stopping = threading.Event()
@@ -111,9 +51,6 @@ class FeedbackRpycServer:
             return self._start()
 
     def _start(self) -> bool:
-        if self._tls_error:
-            logger.error("反馈 RPyC 服务启动失败: %s", self._tls_error)
-            return False
         owner = self
 
         class FeedbackService(rpyc.Service):
@@ -126,13 +63,12 @@ class FeedbackRpycServer:
             def exposed_get_feedback_worker(self, worker_id):
                 return owner._query(worker_id)
 
-            def exposed_set_feedback_setpoint(self, worker_id, value, token=None):
-                return owner._set(worker_id, value, token, self._peer)
+            def exposed_set_feedback_setpoint(self, worker_id, value):
+                return owner._set(worker_id, value, self._peer)
 
         try:
             self._server = ThreadedServer(
                 FeedbackService, hostname=self.host, port=self.port, auto_register=False,
-                authenticator=self._authenticator,
                 protocol_config={
                     "include_local_traceback": False,
                     "allow_public_attrs": False, "allow_all_attrs": False,
@@ -147,9 +83,7 @@ class FeedbackRpycServer:
                 target=self._serve, name="feedback-rpyc", daemon=True,
             )
             self._thread.start()
-            logger.info("反馈 RPyC 服务已开启: %s:%s (%s, %s)", self.host, self.port,
-                        "双向 TLS" if self._authenticator else "回环",
-                        "按范围授权写入" if self._limits else "只读")
+            logger.info("反馈 RPyC 服务已开启: %s:%s (明文，写入不校验令牌)", self.host, self.port)
             return True
         except OSError:
             logger.exception("反馈 RPyC 服务启动失败: %s:%s", self.host, self.port)
@@ -201,29 +135,19 @@ class FeedbackRpycServer:
             future.cancel()  # 只取消只读查询，不取消控制命令。
             return {"ok": False, "error": "timeout"}
 
-    def _set(self, worker_id, value, token=None, peer=None):
+    def _set(self, worker_id, value, peer=None):
         def reject(error):
             logger.warning("RPyC 拒绝写入 peer=%r error=%s", peer, error)
             return {"ok": False, "error": error}
 
         if self._stopping.is_set() or not self._loop.is_running():
             return reject("service_stopping")
-        if not self._write_token:
-            return reject("read_only")
-        if (type(token) is not str or not token.isascii()
-                or not secrets.compare_digest(self._write_token, token)):
-            return reject("unauthorized")
         if not self._valid_worker_id(worker_id) or type(value) not in (int, float):
             return reject("invalid_value")
         try:
             value = normalize_setpoint(value)
         except ValueError:
             return reject("invalid_value")
-        bounds = self._limits.get(worker_id)
-        if bounds is None:
-            return reject("forbidden")
-        if not bounds[0] <= value <= bounds[1]:
-            return reject("out_of_range")
         command = self._control.submit("set_setpoint", worker_id, setpoint=value)
 
         def audit(future):
