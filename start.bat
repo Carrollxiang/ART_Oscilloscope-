@@ -16,7 +16,9 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
-".venv\Scripts\python.exe" -X utf8 main.py %*
+rem Default: RPyC feedback service listens on all NICs, port 18864 (plaintext, no token; trusted LAN only).
+rem Extra arguments are appended, so passing e.g. --rpyc-host 127.0.0.1 overrides these defaults.
+".venv\Scripts\python.exe" -X utf8 main.py --rpyc-host 0.0.0.0 --rpyc-port 18864 %*
 set "result=%errorlevel%"
 popd
 

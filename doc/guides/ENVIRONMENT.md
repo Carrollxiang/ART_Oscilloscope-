@@ -76,14 +76,14 @@ cd ..
 - 演示使用 16 个模拟采集通道、60 kSa/s、每帧 12,000 点。30 个任务各订阅一项测量（28 个电压窗口和 2 个比值），都执行 PID 计算，无输出目标。可从 `w0` 定位到 `m18` 的 CH5、96–103 ms，从 `w29` 查看比值的两个来源。偏离和波动由模拟信号产生，观察线与真实界面一致。该场景不模拟执行器回写或闭环锁定效果。
 - 任务恢复完成后，程序另行提交一次模拟采集命令。恢复失败、应用失败或等待超时会停止本次演示，请查看启动窗口的错误信息。演示不启动 RPyC 或历史记录器。
 
-硬件模式可运行 `start.bat`。根目录的 `main.py` 转发 `scope.main`，支持以下选项。
+硬件模式可运行 `start.bat`。它默认追加 `--rpyc-host 0.0.0.0 --rpyc-port 18864`（明文、无令牌，仅限可信局域网）；再传同名参数（如 `start.bat --rpyc-host 127.0.0.1`）可覆盖默认。根目录的 `main.py` 转发 `scope.main`，支持以下选项。
 
 - `--mock`：显式模拟模式。`apply` 只启动模拟器，绝不构造 ART；`test`/`retry` 仍被拒绝（返回 `mock`，不伪报通过）。
 - `--demo-30` 需与 `--mock` 一起使用，单独传入时在启动服务前拒绝。
 - `--host`：HTTP 监听地址，仅允许回环（`127.0.0.1`、`::1` 或 `localhost`，后者规范化为 `127.0.0.1`）；非回环会在启动前被拒绝。默认 `127.0.0.1`。
 - `--port`：HTTP 端口，默认 `8000`，允许 `0` 由系统分配。
 - `--no-rpyc`：关闭默认开启的入站 RPyC 反馈设定值服务。
-- `--rpyc-host` / `--rpyc-port`：入站 RPyC 监听，默认 `127.0.0.1:18864`。
+- `--rpyc-host` / `--rpyc-port`：入站 RPyC 监听，默认 `127.0.0.1:18864`（`start.bat` 默认传 `--rpyc-host 0.0.0.0 --rpyc-port 18864`，同名参数可覆盖）。
 
 导入 `scope.main`/`scope.application`/`scope.web` 不会启动服务。普通入口 `scope.main` 以 `restore_config_on_start=True` 构造 `ScopeApplication` 并让 Web 共用同一 `SettingsStore`；`ScopeApplication` 构造默认 `False`（不读取真实用户配置 `config/config.json`，由测试/嵌入调用方显式开启）。普通入口启动时只恢复配置中的 `measurements` 与 `feedback_workers`（不应用 device、不打开设备、不等待帧）；`restore` 阶段经 `GET /api/state` 暴露，前端在 `applying_*` 期间有限轮询至终态。正常退出（Ctrl+C）在 `finally` 中调用 `ScopeApplication.stop()`，先取消未完成恢复，再关闭命令入口；退出后新命令收到 `shutdown` 回执，设备线程完成关闭，后台线程退出。不能用进程退出或超时证明驱动资源已释放，见下文“硬件错误与人工处理”。
 
@@ -122,7 +122,7 @@ cd ..
 4. 暂停/恢复/移除：`POST .../pause`、`.../resume` 与 `DELETE /api/feedback/workers/{id}` 都带人工确认（移除与恢复为自定义确认对话框）。对带真实目标的恢复，确认文案明确“人工放行/恢复输出”；`resume` **只是人工放行请求**，回执 `ok:true` 不表示任务正在运行或已获许可，必须以后续 `state.feedback` 的 `status`/暂停原因与核心判定为准。模拟、不健康、帧过期、测量无效/定义变化等情况核心保持暂停，页面如实显示原因，不绕过、不推断。
 5. 回执语义：统一响应 `{ok, action, worker_id, request_id, change_id, error_code, message}`。HTTP 200 `ok:true` 才显示成功；业务拒绝 HTTP 200 `ok:false` 显示未生效；`queue_full`/`service_stopping` 为 503；等待超时 504 为 `outcome=unknown`/`error_code=wait_timeout`，核心命令仍可能完成——页面重读状态，不自动重试；客户端超时同理。恢复或某条反馈命令 pending 时，面板阻止并发的手动反馈写操作（避免与未投递恢复竞争）。
 6. 反馈面板的编辑/暂停/恢复等操作不写回 `GET /api/config` 的草稿，也不会自动保存；若要把“配置草稿中的 `feedback_workers`”作为一批任务恢复，使用配置区的“应用当前草稿的测量与反馈”（见上一节），它按草稿文档原样提交（缺失跳过、显式 `[]` 清空、非法整批拒绝）且不应用 device。
-7. RPyC 设定值写入与 Web 反馈操作共用 `FeedbackControl`，仍受令牌/范围/误差保护约束；RPyC 不能创建/删除/恢复任务，也不能授予输出许可。详见 [RPyC 指南](FEEDBACK_RPYC.md)。
+7. RPyC 设定值写入与 Web 反馈操作共用 `FeedbackControl`，仍受误差保护与核心输出许可约束；RPyC 不能创建/删除/恢复任务，也不能授予输出许可。详见 [RPyC 指南](FEEDBACK_RPYC.md)。
 
 ## 硬件错误与人工处理
 
@@ -148,7 +148,7 @@ Mean 的 `plateau_check`/`plateau_abs_v`/`plateau_rel` 仍由 `MeasurementProces
 
 ## RPyC 测量设定值服务
 
-默认监听 `127.0.0.1:18864`、默认只读；写入需令牌与 worker 范围，跨主机需双向 TLS，`--no-rpyc` 可关闭，`--rpyc-host`/`--rpyc-port` 可调整。该服务与 Web 反馈编辑/启动恢复共用 `FeedbackControl`；`scope.main` 启动默认恢复配置中的反馈任务，Web 反馈面板也可新增/编辑/暂停/恢复/移除（均经共享 Control）。启动/显式恢复的真实目标任务保持暂停、不创建 sender；健康 ART 上经控制面直接新增的真实目标按核心既有规则运行。RPyC 查询/修改的是 Manager 当前任务；关闭/写入语义与错误表见 [远程反馈控制指南](FEEDBACK_RPYC.md)。
+代码默认监听 `127.0.0.1:18864`，`start.bat` 默认传 `--rpyc-host 0.0.0.0 --rpyc-port 18864`（局域网明文，需防火墙限制来源）；已移除 TLS 与写令牌，`--no-rpyc` 可关闭，`--rpyc-host`/`--rpyc-port` 可调整。该服务与 Web 反馈编辑/启动恢复共用 `FeedbackControl`；`scope.main` 启动默认恢复配置中的反馈任务，Web 反馈面板也可新增/编辑/暂停/恢复/移除（均经共享 Control）。启动/显式恢复的真实目标任务保持暂停、不创建 sender；健康 ART 上经控制面直接新增的真实目标按核心既有规则运行。RPyC 查询/修改的是 Manager 当前任务；关闭/写入语义与错误表见 [远程反馈控制指南](FEEDBACK_RPYC.md)，入站协议面、出站设备连接与 `scripts/rpyc_test.py` 连通性诊断见 [RPyC 出入站服务参考](RPYC_SERVICES.md)。
 
 ## 长期测量记录与独立回放
 
@@ -225,7 +225,7 @@ Mean 的 `plateau_check`/`plateau_abs_v`/`plateau_rel` 仍由 `MeasurementProces
 
 无范围参数会报错。**全量回归必须先说明理由、范围及耗时/成本，并取得用户明确授权。** 经授权才使用 `--full`；该范围已包含端到端。`--e2e` 对应 `e2e-web` + `e2e-art`，仅用于应用流程相关的端到端子集，亦可指定具体 E2E 文件/节点。不能通过裸 pytest 或分批跑完全部组变相全量。详见[授权规则](REGRESSION_TESTS.md#全量回归授权)。实机采集须另按 [ART 验收指南](ART_ACCEPTANCE.md) 准备配置和证据路径。
 
-测试依赖见根目录 `requirements-dev.txt`；`httpx` 供 Starlette TestClient 使用，`trustme` 仅用于在临时目录签发回环测试证书，无需安装 OpenSSL 命令行程序或提供生产证书。
+测试依赖见根目录 `requirements-dev.txt`；`httpx` 供 Starlette TestClient 使用，无需 OpenSSL 命令行程序或测试证书。
 
 若已有 `.pytest_cache` 或系统 pytest 临时目录拒绝访问，可不改 ACL，使用新的临时目录：
 

@@ -4,15 +4,32 @@ status: active
 scope: project.current-state
 authority: canonical
 owner: ART Oscilloscope maintainers
-last_verified: "2026-12-24"
+last_verified: "2026-12-25"
 applies_to: codex/vue working tree (ScopeApplication + Starlette Web + Vue, Qt removed); second stage, desktop revisions and first-version measurement history/read-only replay; offline/TestClient/build/real-browser mock evidence; stage 2 integrated and verified
 source: project-maintained
-source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
+source_commit: b3597c93d86865ede75603a00a75864f1366421c
 ---
 
 # 当前项目状态
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md)、[EventBus 规范](../specs/EVENTBUS_SPEC.md) 及 [历史记录规范](../specs/HISTORY_SPEC.md) 为准。
+
+## 2026-12-25 移除入站 RPyC 的 TLS 与写令牌（工作树）
+
+基线为 `feat/vue` 的 `b3597c93d86865ede75603a00a75864f1366421c` 上的未提交工作树。入站 RPyC 服务改为可信局域网可用的明文开放写入：删除双向 TLS、`SCOPE_RPYC_WRITE_TOKEN` 写令牌与 `SCOPE_RPYC_SETPOINT_LIMITS` 逐 worker 范围，`set_feedback_setpoint(worker_id, value)` 不再接受 token 参数；代码默认仍只监听 `127.0.0.1:18864`，`--rpyc-host` 可把明文服务开放到局域网，仓库根 `start.bat` 默认追加 `--rpyc-host 0.0.0.0 --rpyc-port 18864`（用它启动即对局域网明文开放，`%*` 保留其后可用同名参数覆盖）。核心输出许可、误差保护（`max_error_ratio`）、输出/积分限幅与无效测量暂停不变；写入仍经共享 `FeedbackControl` 与 EventBus。
+
+- `scope/io/feedback_rpyc_server.py`：删除 `_tls_authenticator`、`_write_policy` 与全部 `SCOPE_RPYC_*` 读取，移除 `authenticator` 与 `environ` 构造参数；保留 `protocol_config` 禁止公开/任意属性访问、pickle、setattr/delattr 与网络发现；启动日志改为只声明“明文，写入不校验令牌”。
+- `tests/test_feedback_rpyc_server.py`：删除只读策略参数化、令牌/范围校验与回环 mTLS 三条测试；新增 `test_invalid_write_rejected_before_enqueue_with_audit_log`（非法值不入队、审计含 previous/requested）与 `test_non_loopback_listener_binds_plaintext`（假 `ThreadedServer` 校验 hostname 与无 authenticator）。
+- 文档同步 [远程反馈控制指南](../guides/FEEDBACK_RPYC.md)、[RPyC 出入站服务参考](../guides/RPYC_SERVICES.md)、[反馈规范](../specs/FEEDBACK_SPEC.md)、[环境指南](../guides/ENVIRONMENT.md)、[回归测试职责](../guides/REGRESSION_TESTS.md)、[架构](../project/ARCHITECTURE.md)、[技术栈](../project/TECH_STACK.md)、[待办](../status/ACTIVE_TODO.md) 与根 README；`requirements-dev.txt` 移除已无用途的 `trustme`。本页 2026-12-18 节的令牌/范围/TLS 描述是当时历史，已被本节取代。
+- `start.bat`：在 `main.py` 前新增 `--rpyc-host 0.0.0.0 --rpyc-port 18864`，`%*` 保留在其后（`--rpyc-host 127.0.0.1` 等可覆盖）；`start_mock.bat` 不变（`--demo-30` 本就关闭 RPyC）。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 定向回归 | `--group remote --group application --group tooling`：**51 passed, 1 warning in 7.81s**（唯一 warning 为既有 Starlette TestClient 弃用提示） |
+| 文档治理 | `scripts/validate_doc_governance.ps1` 与 `git diff --check` 通过 |
+| 启动脚本（静态） | `cmd /c "start.bat --help"` 正常输出帮助（未真正启动服务）；`build_argument_parser().parse_args(['--rpyc-host','0.0.0.0','--rpyc-port','18864'])` → `0.0.0.0 18864`，追加 `--rpyc-host 127.0.0.1` → `127.0.0.1 18864` |
+
+未连接 ART、AD9910、RTMQ 或 DAC，未做局域网跨主机实测与物理闭环验收。安全边界提醒：此后任何能访问 18864 端口的客户端都可改写反馈设定值，只应在可信实验网络使用并配合主机防火墙，不要暴露到互联网。
 
 ## 2026-12-24 历史 app 层验收改用注入时钟，去掉真实 UTC 相位忙等（工作树）
 

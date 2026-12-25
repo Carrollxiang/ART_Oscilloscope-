@@ -163,7 +163,7 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 | test_feedback_setpoint.py | 设定值局部更新、保护参数不变、旧发送完成、队列排序、请求回执和编辑冲突；独立于 PID 数学与网络认证 |
 | test_feedback_isolation.py | 慢目标、每 worker 邮箱、同设备串行、淘汰帧中的无效原因、在途回收、单 worker 异常和十通道并发；保留事件控制的时序覆盖 |
 | test_feedback_safety.py | 真实 sender 的建连/远端读取/写入期间撤销、模拟隔离、代次/来源/时效/测量版本与手动放行；改用 `ScopeApplication` 真实核心 fixture，不依赖 Qt；mock apply 新语义与默认应用不自动恢复反馈/不建 sender |
-| test_feedback_rpyc_server.py | 真实回环协议、服务暴露范围、认证/授权、TLS 配置与互操作、超时非取消、并发、监听/退出；新增/改写 `ScopeApplication` 生命周期、无帧后台状态与远程设定值 |
+| test_feedback_rpyc_server.py | 真实回环协议、服务暴露范围、非法值与拒绝审计、超时非取消、并发、明文非回环监听/退出；`ScopeApplication` 生命周期、无帧后台状态与远程设定值 |
 | test_ad9910_sender.py | 远端方法/参数、频率和幅度映射、限幅、业务拒绝与连接归还、Worker 冷却；连接池登记并入现有场景 |
 | test_dac_sender.py | 远端电压读取、read→scale→clamp→write、set_ab/set_b、响应格式/单位/优先级及失败不写；映射默认范围并入现有场景 |
 | test_rtmq_sender.py | set_sideband 的目标编号、通道和正负增量及异常；池登记并入初始化，保留协议适配差异 |
@@ -213,7 +213,7 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 | test_feedback_setpoint.py | 设定值局部更新、保护参数不变、旧发送完成、队列排序、请求回执和编辑冲突；独立于 PID 数学与网络认证，保留 |
 | test_feedback_isolation.py | 慢目标、每 worker 邮箱、同设备串行、淘汰帧中的无效原因、在途回收、单 worker 异常和十通道并发；保留事件控制的时序覆盖 |
 | test_feedback_safety.py | 真实 sender 的建连/远端读取/写入期间撤销、模拟隔离、代次/来源/时效/测量版本与手动放行；三 sender 与四撤销原因均保留 |
-| test_feedback_rpyc_server.py | 真实回环协议、服务暴露范围、认证/授权、TLS 配置与互操作、超时非取消、并发、监听/退出；网络边界不同于本地命令测试，保留 |
+| test_feedback_rpyc_server.py | 真实回环协议、服务暴露范围、非法值与拒绝审计、超时非取消、并发、明文监听/退出；网络边界不同于本地命令测试，保留 |
 | test_ad9910_sender.py | 远端方法/参数、频率和幅度映射、限幅、业务拒绝与连接归还、Worker 冷却；连接池登记检查并入初始化，删重复显式默认模式赋值 |
 | test_dac_sender.py | 远端电压读取、read→scale→clamp→write、set_ab/set_b、响应格式/单位/优先级及失败不写；映射默认范围与池登记并入现有场景 |
 | test_rtmq_sender.py | set_sideband 的目标编号、通道和正负增量及异常；池登记并入初始化，保留协议适配差异 |

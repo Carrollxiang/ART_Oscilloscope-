@@ -25,7 +25,7 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 | ART 采集 | 仓库 `artdaq` 包 + 厂商驱动/DLL | hardware 模式需实际安装与设备；离线测试以导入拦截和受控替身隔离 |
 | 配置 | JSON + dataclasses + `SettingsStore` | 旧 `channels/device/measurements/feedback_workers` 文档可读写；显式序列化，原子保存与 `.bak`，读取不应用、不写文件；启动/显式恢复只投递 measurements+feedback_workers，不应用 device |
 | 长期历史与回放 | 标准库 `sqlite3`（按 UTC 自然月分库、WAL、`synchronous=FULL`、只读 `mode=ro`）+ 独立 Starlette 只读应用 `scope/history_viewer.py` | 不新增 Python 依赖；记录器在独立 `history-recorder`/`history-writer` 线程，回放为独立进程/回环端口与 `frontend/history.html` 入口；契约见 [HISTORY_SPEC](../specs/HISTORY_SPEC.md) |
-| 测试 | pytest、pytest-asyncio、trustme、httpx | 使用项目环境与离线运行器；trustme 提供本机回环测试证书；Starlette TestClient 需要 httpx；第二阶段新增 `phase2` 分类（test_phase2_web、test_phase2_restore），首版历史新增 `history` 分类（test_history_recorder/viewer/integration/e2e）与 `frontend/scripts/history.mjs`（合成只读 API）/`history-e2e.mjs`（真实只读 viewer + Edge）真实浏览器检查。不再有 Qt 测试依赖 |
+| 测试 | pytest、pytest-asyncio、httpx | 使用项目环境与离线运行器；Starlette TestClient 需要 httpx；第二阶段新增 `phase2` 分类（test_phase2_web、test_phase2_restore），首版历史新增 `history` 分类（test_history_recorder/viewer/integration/e2e）与 `frontend/scripts/history.mjs`（合成只读 API）/`history-e2e.mjs`（真实只读 viewer + Edge）真实浏览器检查。不再有 Qt 测试依赖 |
 | 规划/可选 | pyserial、pymodbus、pyusb、scipy、h5py | extras 声明不能当作串口反馈、FFT 或 HDF5 存储已实现的证据 |
 | 已删除 | PyQt6、pyqtgraph、qasync、`scope/ui/`、`UIBridge`/`MainWindow`/`ScopeApp`、Qt 专用测试与入口 | 不在安装清单或运行/测试路径中；仅由 Git 历史保留 |
 

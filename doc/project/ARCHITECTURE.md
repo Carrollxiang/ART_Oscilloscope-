@@ -134,7 +134,7 @@ Vue 配置恢复 / 启动恢复 → POST /api/config/restore / ScopeApplication.
 | MeasurementConfigWorker | [measurement_config_worker.py](../../scope/runtime/measurement_config_worker.py) | 按序合并两个命令队列，校验、去重并提交规格 |
 | FeedbackCommandWorker | [feedback_command_worker.py](../../scope/io/feedback_command_worker.py) | 消费反馈命令并调用 Manager API |
 | FeedbackControl | [feedback_control.py](../../scope/io/feedback_control.py) | 控制面/RPyC/第二阶段 Web 反馈操作共用的编号、入队和进程内执行回执 |
-| FeedbackRpycServer | [feedback_rpyc_server.py](../../scope/io/feedback_rpyc_server.py) | 本机默认只读，跨主机双向 TLS，授权写入通过命令入口 |
+| FeedbackRpycServer | [feedback_rpyc_server.py](../../scope/io/feedback_rpyc_server.py) | 本机默认监听回环，`--rpyc-host` 可明文开放到可信局域网（2026-12-25 移除 TLS/令牌/范围）；写入经命令入口与核心许可，协议见 [RPyC 出入站服务参考](../guides/RPYC_SERVICES.md) |
 | FeedbackManager / Worker | [manager](../../scope/io/feedback_manager.py)、[worker](../../scope/io/feedback_worker.py) | 共享订阅、无效原因锁存、每通道独立消费、输出许可与发送生命周期；`describe_workers` 权威编辑数据、PID/目标统一校验、目标更新后暂停待人工恢复 |
 | SettingsStore / ConfigManager | [settings.py](../../scope/config/settings.py) | `SettingsStore` 负责用户/默认配置草稿读写、校验、来源与反馈段回退、原子保存与 `.bak`；`ConfigManager` 保留默认路径、JSON 与默认测量数据能力（不接收窗口对象） |
 | HistoryRecorder / HistoryStore | [scope/history/](../../scope/history/) | 历史配置解析与校验（`config.py`）、SQLite schema/月库打开与事务写入（`schema.py`、`store.py`）、在线统计/定义/反馈/设备事件/缺口与有界队列（`recorder.py`）；由 `ScopeApplication` 管理生命周期，独立记录/写盘线程，不参与业务计算或许可 |

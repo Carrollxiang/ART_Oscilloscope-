@@ -86,9 +86,9 @@ Vue 反馈编辑器生成未占用的 `wN`（跳过已有编号），并禁止�
 
 ## RPyC 测量设定值控制
 
-[FeedbackRpycServer](../../scope/io/feedback_rpyc_server.py) 默认监听 `127.0.0.1:18864`，本机默认只读。非回环监听需双向 TLS。查询提供 `list_feedback_workers()`、`get_feedback_worker(worker_id)`，在 asyncio 线程生成独立快照。写操作 `set_feedback_setpoint(worker_id, value, token)` 需要通过令牌校验和 worker 范围检查，再经 EventBus 提交。无远程恢复、创建、删除、修改保护或文件保存接口。具体环境变量、迁移示例及拒绝原因见 [RPyC 指南](../guides/FEEDBACK_RPYC.md)。
+[FeedbackRpycServer](../../scope/io/feedback_rpyc_server.py) 默认监听 `127.0.0.1:18864`；2026-12-25 起已移除双向 TLS、写令牌与 worker 范围限制，仓库根 `start.bat` 默认以 `--rpyc-host 0.0.0.0 --rpyc-port 18864` 开放为可信局域网内的明文服务（手工 `python -m scope.main` 需自行加 `--rpyc-host`；不要暴露到互联网）。查询提供 `list_feedback_workers()`、`get_feedback_worker(worker_id)`，在 asyncio 线程生成独立快照。写操作 `set_feedback_setpoint(worker_id, value)` 校验参数后经 EventBus 提交，仍受核心输出许可、误差保护与限幅约束。无远程恢复、创建、删除、修改保护或文件保存接口。启动示例与失败原因见 [RPyC 指南](../guides/FEEDBACK_RPYC.md)。
 
-- worker_id 必须为非空字符串，value 必须为有限实数，拒绝布尔值。写令牌不进入命令、回执或日志。写入审计包含来源、worker、请求编号、原值、请求值和结果，时间由日志格式提供。
+- worker_id 必须为非空字符串，value 必须为有限实数，拒绝布尔值。写入审计包含来源、worker、请求编号、原值、请求值和结果，时间由日志格式提供。
 - 设定值变化时重建 PID 控制器并清空待处理值和趋势窗口。其他 PID 参数包含 max_error_ratio 全部保留。同值请求返回 changed=false，保留 PID 历史和版本。误差阈值只由本地 PID 配置修改。
 - 保持 RUNNING / PAUSED / IDLE、暂停原因、sender、设备定位、计数和发送失败冷却；last_error 用最新目标与最近测量值重新计算，没有测量时为 None。
 - 保留输出/积分限幅、无效测量暂停及趋势保护。目标变化不会自动恢复已暂停 worker，也不保证大范围切换一定收敛。
@@ -142,4 +142,4 @@ Vue 测量编辑器提供 Ratio 草稿行：分子/分母从本快照内可用�
 
 ## 验证入口
 
-[输出隔离](../../tests/test_feedback_safety.py)、[独立调度](../../tests/test_feedback_isolation.py)、[远程权限/生命周期](../../tests/test_feedback_rpyc_server.py)、[PID](../../tests/test_pid_controller.py)、[Worker](../../tests/test_feedback_worker.py)、[Manager](../../tests/test_feedback_manager.py)、[命令](../../tests/test_feedback_command_worker.py)、[AD9910](../../tests/test_ad9910_sender.py)、[RTMQ](../../tests/test_rtmq_sender.py)、[DAC](../../tests/test_dac_sender.py)、[连接池](../../tests/test_rpyc_pool.py)。[比值测量回归](../../tests/test_ratio_measurement.py) 保留同帧计算、分母保护与无效暂停；[平台诊断](../../tests/test_plateau_measurement.py) 保留同窗/日志行为。第二阶段 Web 反馈编辑/回执/版本/超时与恢复安全见 [test_phase2_web.py](../../tests/test_phase2_web.py)、[test_phase2_restore.py](../../tests/test_phase2_restore.py)；Vue 反馈编辑/范围校验/Ratio 链路提示/趋势/平台告警/恢复交互由真实 Edge 隔离 mock 的 `frontend/scripts/smoke.mjs` 与 frontend-p2 的最终构建浏览器验证覆盖（见 [前端说明](../../frontend/README.md)），不等于 Python 测试或实机验收。DAC 回归包含读取回退解析。离线回归与实机证据分开见 [NOW](../current/NOW.md)；未完成事项只在 [待办](../status/ACTIVE_TODO.md) 维护。旧 Slot 方案见 [归档索引](../archive/INDEX.md)。
+[输出隔离](../../tests/test_feedback_safety.py)、[独立调度](../../tests/test_feedback_isolation.py)、[远程协议与生命周期](../../tests/test_feedback_rpyc_server.py)、[PID](../../tests/test_pid_controller.py)、[Worker](../../tests/test_feedback_worker.py)、[Manager](../../tests/test_feedback_manager.py)、[命令](../../tests/test_feedback_command_worker.py)、[AD9910](../../tests/test_ad9910_sender.py)、[RTMQ](../../tests/test_rtmq_sender.py)、[DAC](../../tests/test_dac_sender.py)、[连接池](../../tests/test_rpyc_pool.py)。[比值测量回归](../../tests/test_ratio_measurement.py) 保留同帧计算、分母保护与无效暂停；[平台诊断](../../tests/test_plateau_measurement.py) 保留同窗/日志行为。第二阶段 Web 反馈编辑/回执/版本/超时与恢复安全见 [test_phase2_web.py](../../tests/test_phase2_web.py)、[test_phase2_restore.py](../../tests/test_phase2_restore.py)；Vue 反馈编辑/范围校验/Ratio 链路提示/趋势/平台告警/恢复交互由真实 Edge 隔离 mock 的 `frontend/scripts/smoke.mjs` 与 frontend-p2 的最终构建浏览器验证覆盖（见 [前端说明](../../frontend/README.md)），不等于 Python 测试或实机验收。DAC 回归包含读取回退解析。离线回归与实机证据分开见 [NOW](../current/NOW.md)；未完成事项只在 [待办](../status/ACTIVE_TODO.md) 维护。旧 Slot 方案见 [归档索引](../archive/INDEX.md)。

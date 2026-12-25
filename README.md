@@ -40,7 +40,7 @@ cd frontend; npm ci; npm run build; cd ..
 
 ART 模式只在显式应用后走原 ART 配置路径；设备页提供“测试硬件通讯”（当前草稿，不应用、不改代次/配置版本）与“重试连接”（最后生效配置，不读草稿），故障按 `incident_id` 非模态提示与去重。硬件恢复仍由 `DeviceManager`/`ConfigWorker` 在设备线程执行，失败不自动切换模拟器。实机验收、性能对照、发布交付与未关闭事项详见 [迁移计划](doc/project/VUE_MIGRATION_PLAN.md) 与 [待办](doc/status/ACTIVE_TODO.md)；本页的离线/浏览器 mock 结果不替代实机验收。
 
-普通启动默认保留反馈 RPyC 服务，监听 `127.0.0.1:18864`，默认只读，写入需令牌和 worker 范围，跨主机需双向 TLS；`--no-rpyc` 可关闭。Web 反馈面板、启动/显式恢复与 RPyC 共用 `FeedbackControl`；RPyC 不提供创建/删除/恢复任务或输出放行。用法见 [RPyC 指南](doc/guides/FEEDBACK_RPYC.md)。
+普通启动默认保留反馈 RPyC 服务（已移除 TLS、写令牌与 worker 范围限制）；`start.bat` 默认以 `--rpyc-host 0.0.0.0 --rpyc-port 18864` 开放到可信局域网，直接 `python -m scope.main` 时默认只监听 `127.0.0.1:18864`（`--rpyc-host` 可改，`--no-rpyc` 可关闭）。Web 反馈面板、启动/显式恢复与 RPyC 共用 `FeedbackControl`；RPyC 不提供创建/删除/恢复任务或输出放行。用法见 [RPyC 指南](doc/guides/FEEDBACK_RPYC.md)。
 
 ## 长期测量记录与独立回放
 
