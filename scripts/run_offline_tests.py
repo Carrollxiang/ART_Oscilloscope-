@@ -25,7 +25,7 @@ TEST_GROUPS = {
     "pid": ("test_pid_controller.py",),
     "feedback": ("test_feedback_worker.py", "test_feedback_manager.py", "test_feedback_command_worker.py", "test_feedback_setpoint.py"),
     "feedback-safety": ("test_feedback_isolation.py", "test_feedback_safety.py"),
-    "remote": ("test_rpyc_pool.py", "test_feedback_rpyc_server.py"),
+    "remote": ("test_rpyc_pool.py", "test_feedback_rpyc_server.py", "test_power_monitor_sim.py"),
     "outputs": ("test_ad9910_sender.py", "test_dac_sender.py", "test_rtmq_sender.py"),
     "config": ("test_config_manager.py",),
     "application": ("test_application.py",),

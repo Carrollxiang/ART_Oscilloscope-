@@ -16,6 +16,8 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 本次核对覆盖 `codex/vue`：`ScopeApplication` 接管后台装配与启动/显式配置恢复编排，`scope/web.py` 提供同源 HTTP/WebSocket 及设备 test/retry、完整反馈编辑与配置恢复接口，Vue 3 前端位于 `frontend/` 并补齐完整测量/Ratio、窗口交互、趋势、平台告警与反馈编辑；首版长期测量记录器由 `ScopeApplication` 管理、经既有 EventBus 消费并写入按 UTC 月分库的 SQLite，独立只读回放入口使用单独进程/端口/前端入口，不接入实时页面；`scope/ui/`、Qt 依赖与 Qt 启动入口已删除。行为契约见 [历史记录规范](../specs/HISTORY_SPEC.md)，证据范围与结果见 [NOW](../current/NOW.md)，不含实机验收；未关闭事项见 [ACTIVE_TODO](../status/ACTIVE_TODO.md)。
 
+独立联调工具 `scripts.power_monitor_sim` 只为 AtomPilot 提供回环 RPyC 查询/设置协议和固定故障回执，数据存于带锁内存字典。不导入 `scope` 后台、不接入 EventBus、不改变生产装配路径，也不实现设备、PID、许可或持久化。运行方式和场景限制见 [PowerMonitor 模拟服务](../guides/RPYC_SERVICES.md#8-atompilot-联调用-powermonitor-模拟服务)。
+
 ## 校验职责与合并原则
 
 校验原则与五问统一见 [AGENTS](../../AGENTS.md) 的“基于真实失效模式设计校验”。本节只维护既有校验的保护对象、真实边界与独有故障覆盖。不同公开入口各自承担输入责任；内部已验证值走私有处理路径，不通过调用者的“跳过校验”标志转移责任。
@@ -26,6 +28,7 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 
 | 校验位置/内容 | 上游无法排除的故障；处理决定 |
 | --- | --- |
+| 独立 PowerMonitor 替身的 RPyC 输入 | 联调客户端可直接传入未知 worker、非数值或越界值；请求入口拒绝非法 worker/非有限数值及场景范围 `[0, 5]` 外值，不更新内存。只保护替身状态，不代替实机业务校验。 |
 | `--demo-30` 启动条件与回执 | CLI 可遗漏 `--mock`，在解析阶段拒绝该组合。自动提交前只允许模拟应用实例，启动恢复需成功并包含反馈批次回执。单独的模拟 `apply` 需返回 `applied`。失败或超时即退出，不重试未知命令，不转入硬件路径。 |
 | JSON 读取、字段/列表结构、dataclass 构造 | 文件由外部编辑，缺字段、错误类型、非法规格；保留输入检查 |
 | MeasurementSpec 单项约束 | 负通道、倒置窗口、自引用、非法平台容差；构造时检查，运行期不重做 |

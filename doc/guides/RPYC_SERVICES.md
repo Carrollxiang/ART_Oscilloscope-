@@ -218,3 +218,70 @@ source_commit: b3597c93d86865ede75603a00a75864f1366421c
 - [架构](../project/ARCHITECTURE.md)：组件职责表与线程清单。
 - [环境与运行指南](ENVIRONMENT.md)：启动参数、依赖安装、日志位置与现场排查步骤。
 - [回归测试职责](REGRESSION_TESTS.md)：定向测试入口与导入/网络隔离。
+
+## 8. AtomPilot 联调用 PowerMonitor 模拟服务
+
+[scripts/power_monitor_sim.py](../../scripts/power_monitor_sim.py) 是独立的协议替身，仅供同机 AtomPilot 联调。不启动 `ScopeApplication`、采集、PID 或输出，不读取配置、不写状态文件；退出后内存状态丢弃。不要使用 `start.bat` 启动这个替身。
+
+在本仓库根目录运行（终端保持开启，`Ctrl+C` 退出）：
+
+```powershell
+& .\.venv\Scripts\python.exe -X utf8 -m scripts.power_monitor_sim --port 18865
+```
+
+固定监听 `127.0.0.1`；默认端口为 `18864`，示例使用 `18865` 避免与实机服务冲突。`--port 0` 自动分配空闲端口，启动输出会打印实际地址。端口占用时启动明确报错，不停止或替换已有服务。
+
+仅提供 `get_feedback_worker(worker_id)` 和 `set_feedback_setpoint(worker_id, value)`，两个位置参数与实机一致。所有连接共享以下初值：
+
+| worker | measurement_key | preset_value |
+| --- | --- | --- |
+| `w10` | `power_420` | `1.25` |
+| `w11` | `power_1013` | `1.28` |
+
+查询返回 `{"ok": True, "worker": {"worker_id": ..., "measurement_key": ..., "preset_value": ...}}`。写入回执含 `ok/request_id/worker_id/previous_value/preset_value/max_error_ratio/status/changed`；`request_id` 每次唯一，`max_error_ratio` 固定 `0.002`，`status` 固定 `paused`，不表示物理稳定或反馈正在运行。相同值重复写入时 `changed=False`。未知 worker 返回 `worker_not_found`；非法 worker、布尔值、字符串、NaN、无穷或超出 `[0, 5]` 返回 `invalid_value`，不改状态。**`[0, 5]` 是本联调场景限制，实机通用设定值接口没有这个统一范围。**
+
+固定故障通过 `--mode` 选择，切换模式需重启，初值也会重置：
+
+| mode | 行为 |
+| --- | --- |
+| `normal`（默认） | 正常读取、写入 |
+| `read-offline` | 已知 worker 查询返回 `device_offline`；写入不受此开关影响 |
+| `write-timeout` | 合法写入立即返回 `timeout`、`outcome=unknown`、请求编号和 worker；本替身不更新状态，不模拟网络等待 |
+| `mismatch-worker` | 写入实际更新，成功回执的 worker 改为错误编号 |
+| `mismatch-value` | 写入实际更新，成功回执的设定值改为不匹配值 |
+
+例如 `... -m scripts.power_monitor_sim --port 18865 --mode write-timeout`。这些是固定协议故障，不模拟物理过程、真实网络超时或超时后延迟执行。
+
+AtomPilot 当前逻辑地址固定为 `192.168.1.20:18864`。在 **AtomPilot 的 Python 环境**中注入下列连接器，把这一逻辑地址映射到替身；不修改生产地址表，也不回退连接真实服务：
+
+```python
+import rpyc
+from atompilot.adapters import ControlAdapters, ControlBindings
+
+def connect_sim(host, port, *, config):
+    if (host, port) != ("192.168.1.20", 18864):
+        raise ValueError("本示例只允许连接 PowerMonitor 替身")
+    return rpyc.connect("127.0.0.1", 18865, config=config)
+
+adapters = ControlAdapters(connect_sim)  # 适配器传入 allow_pickle=False
+print(adapters.read_feedback_setpoint("w10"))  # 初始 1.25
+
+bindings = ControlBindings(devices={
+    "420_slow_feedback": ("127.0.0.1", 18865, 0, 0, "w10"),
+    "1013_AOM": ("127.0.0.1", 18865, 0, 0, "w11"),
+})
+plan = bindings.prepare({
+    "rf_switch": 1,
+    "feedback_overrides": [
+        {"device": "420_slow_feedback", "setpoint": 2.225},
+        {"device": "1013_AOM", "setpoint": 1.5},
+    ],
+}, domains={"feedback"})
+print(adapters.apply_rf(plan))
+assert adapters.read_feedback_setpoint("w10") == 2.225
+assert adapters.read_feedback_setpoint("w11") == 1.5
+```
+
+只需直接检查 RPyC 时，也可用 `rpyc.connect("127.0.0.1", 18865, config={"allow_pickle": False})`，在连接内通过 `conn.root.get_feedback_worker("w10")["worker"]["preset_value"]` 等下标读取。不要在连接关闭后保留远端代理。故障模式下 AtomPilot 会抛出 `ControlError`；超时表示客户端未确认结果，不应自动重发。
+
+本服务不提供实机的 worker 列表、CRUD、输出许可或配置接口。定向测试为 `tests/test_power_monitor_sim.py`；实际验证结果与跨仓版本见 [NOW](../current/NOW.md)。

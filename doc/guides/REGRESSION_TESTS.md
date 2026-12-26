@@ -57,7 +57,7 @@ V5 已删除 `scope/ui/**`、PyQt6/pyqtgraph/qasync 依赖、Qt 启动入口和�
 | pid | PID 数学、窗口、限幅 | 参数保护变化补 feedback_worker / feedback_setpoint 对应节点 |
 | feedback | Worker、Manager、命令、设定值 | 异步/撤销变化补 feedback-safety；远程入口变化补 remote |
 | feedback-safety | 独立消费、并发隔离与真实输出许可 | 按具体 sender 与撤销原因选参数化节点，不默认跑全部组 |
-| remote | RPyC 服务、连接池、回环协议 | 池变化补受影响 sender；设定值/生命周期变化补 feedback_setpoint、application |
+| remote | RPyC 服务、连接池、回环协议；独立 AtomPilot 替身（test_power_monitor_sim） | 池变化补受影响 sender；设定值/生命周期变化补 feedback_setpoint、application；仅改独立替身时选该文件，不扩大到实机运行时 |
 | outputs | AD9910、DAC、RTMQ 协议适配 | 优先单个 sender 文件；写许可变化补相应安全节点 |
 | config | 配置数据层：默认/用户文件、旧字段、反馈段回退、显式 []、未知字段、原子保存（test_config_manager） | 保存/回读/损坏场景补 web；草稿不自动应用补 e2e-web |
 | application | 无 Qt `ScopeApplication`：普通启动不自动应用、30 路演示启动与临时配置隔离、显式 mock apply 真实帧/测量、空列表清空、首次非 mock 只走 ART、CLI 回环约束、退出幂等与线程（test_application） | 运行时生命周期变化优先此文件；接口契约补 web/e2e-web |

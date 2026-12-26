@@ -14,6 +14,21 @@ source_commit: b3597c93d86865ede75603a00a75864f1366421c
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md)、[EventBus 规范](../specs/EVENTBUS_SPEC.md) 及 [历史记录规范](../specs/HISTORY_SPEC.md) 为准。
 
+## 2026-12-26 AtomPilot 联调用精简 PowerMonitor 替身（工作树）
+
+基线为 `codex/vue` 的 `6a80ea3ffe998e9efa4839c74264d9ba63a15b74`，开始时工作区干净。本次新增 `scripts/power_monitor_sim.py` 与 `tests/test_power_monitor_sim.py`，登记 `remote` 测试分类并同步架构、回归职责和服务指南；生产 RPyC、采集、反馈和前端实现未修改。
+
+独立服务仅监听回环，提供查询/设置两个方法。`w10/power_420` 初值 `1.25`，`w11/power_1013` 初值 `1.28`；共享内存状态、原子写入与标准字典回执。范围 `[0, 5]` 仅用于联调场景；状态固定 `paused`，不宣称物理稳定。固定模式包括读取拒绝、写入超时回执、worker/设定值回执失配。超时模式不更新状态，失配模式更新状态后篡改回执；不模拟延迟、PID、波形、物理过程或持久化。启动与 AtomPilot 连接示例见 [服务指南](../guides/RPYC_SERVICES.md#8-atompilot-联调用-powermonitor-模拟服务)。
+
+| 范围 | 输入与结果 |
+| --- | --- |
+| 定向离线回归 | 项目 `.venv`：`-X utf8 -m scripts.run_offline_tests tests/test_power_monitor_sim.py --group tooling` → **23 passed in 0.64s**。覆盖真实回环 RPyC、禁用 pickle 下的下标访问、两个 worker/多连接共享、重复写/唯一请求编号、重启初值、非法输入不改变状态及四种固定故障；tooling 验证测试分类和离线保护。 |
+| AtomPilot 跨进程联调 | 相邻 orchestrator `main`、`e5437bea51d24963473dfc421e0e107c0aa39725`（工作区干净），本仓 `.venv` 加载其 `src` 中真实 `ControlAdapters`。逐次启动本工具 CLI 子进程，使用动态回环端口，通过注入连接器映射逻辑地址；正常双 worker 写入/重读/重复写、读取离线、写超时含 `outcome=unknown/request_id`、worker 失配、值失配共 **5 个场景通过，2.07s**；故障产生 `ControlError` 并在失败处中断。父子进程均安装既有离线网络/ART 导入保护，每次只回收本次创建的子进程。 |
+| 启动与示例 | `-m scripts.power_monitor_sim --help` 正常；服务指南中的 `ControlBindings.prepare(domains={'feedback'})` + `ControlAdapters` 连接示例已直接提取执行通过（仅替换为动态回环端口）。 |
+| 文档与差异 | `scripts/validate_doc_governance.ps1` 与 `git diff --check` 通过。 |
+
+未修改相邻仓库、现场用户配置或默认配置，未连接真实 ART/AD9910/RTMQ/DAC；未做全量回归、前端构建或浏览器流程（本次只新增独立协议联调工具，不改变产品前后端）。本次证据不代表现场版本、物理闭环或跨主机验收。
+
 ## 2026-12-25 移除入站 RPyC 的 TLS 与写令牌（工作树）
 
 基线为 `feat/vue` 的 `b3597c93d86865ede75603a00a75864f1366421c` 上的未提交工作树。入站 RPyC 服务改为可信局域网可用的明文开放写入：删除双向 TLS、`SCOPE_RPYC_WRITE_TOKEN` 写令牌与 `SCOPE_RPYC_SETPOINT_LIMITS` 逐 worker 范围，`set_feedback_setpoint(worker_id, value)` 不再接受 token 参数；代码默认仍只监听 `127.0.0.1:18864`，`--rpyc-host` 可把明文服务开放到局域网，仓库根 `start.bat` 默认追加 `--rpyc-host 0.0.0.0 --rpyc-port 18864`（用它启动即对局域网明文开放，`%*` 保留其后可用同名参数覆盖）。核心输出许可、误差保护（`max_error_ratio`）、输出/积分限幅与无效测量暂停不变；写入仍经共享 `FeedbackControl` 与 EventBus。
