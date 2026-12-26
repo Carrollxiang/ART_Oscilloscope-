@@ -221,6 +221,8 @@ source_commit: b3597c93d86865ede75603a00a75864f1366421c
 
 ## 8. AtomPilot 联调用 PowerMonitor 模拟服务
 
+可直接交付给调用方的步骤见 [给 AtomPilot 的对接说明](ATOMPILOT_POWER_MONITOR_HANDOFF.md)。
+
 [scripts/power_monitor_sim.py](../../scripts/power_monitor_sim.py) 是独立的协议替身，仅供同机 AtomPilot 联调。不启动 `ScopeApplication`、采集、PID 或输出，不读取配置、不写状态文件；退出后内存状态丢弃。不要使用 `start.bat` 启动这个替身。
 
 在本仓库根目录运行（终端保持开启，`Ctrl+C` 退出）：

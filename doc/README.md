@@ -27,7 +27,7 @@ source_commit: aae8e5fa8c53e45dad429e1846c42fefccb965c1
 | 运行离线端到端测试、准备 ART 实机验收和复核证据 | [ART 采集验收](guides/ART_ACCEPTANCE.md) → [当前验证边界](current/NOW.md) |
 | 通过 RPyC 查询或修改反馈测量设定值 | [远程反馈控制指南](guides/FEEDBACK_RPYC.md) → [反馈规范](specs/FEEDBACK_SPEC.md) |
 | 了解 RPyC 入站服务端、出站设备连接与连通性诊断 | [RPyC 出入站服务参考](guides/RPYC_SERVICES.md) → [远程反馈控制指南](guides/FEEDBACK_RPYC.md) |
-| 启动 PowerMonitor 替身与 AtomPilot 离线联调 | [模拟服务启动与连接](guides/RPYC_SERVICES.md#8-atompilot-联调用-powermonitor-模拟服务) |
+| 启动 PowerMonitor 替身与 AtomPilot 离线联调 | [给 AtomPilot 的对接说明](guides/ATOMPILOT_POWER_MONITOR_HANDOFF.md) → [模拟服务启动与连接](guides/RPYC_SERVICES.md#8-atompilot-联调用-powermonitor-模拟服务) |
 | 硬件恢复失败、查看日志与手动重试 | [环境指南](guides/ENVIRONMENT.md#硬件错误与人工处理) → [架构](project/ARCHITECTURE.md#硬件错误与一次恢复) |
 | 修改事件与线程路由 | [EventBus 规范](specs/EVENTBUS_SPEC.md) → 架构 |
 | 编辑完整测量窗口、Ratio、趋势与平台告警 | [环境与运行指南](guides/ENVIRONMENT.md#完整测量窗口与趋势) → [反馈规范](specs/FEEDBACK_SPEC.md#平台平均值诊断首版仅告警) |
