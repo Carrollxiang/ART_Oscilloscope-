@@ -14,6 +14,12 @@ source_commit: b3597c93d86865ede75603a00a75864f1366421c
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md)、[EventBus 规范](../specs/EVENTBUS_SPEC.md) 及 [历史记录规范](../specs/HISTORY_SPEC.md) 为准。
 
+## 2026-12-26 PowerMonitor 模拟服务独立 bat 入口（工作树）
+
+基线 `codex/vue` 的 `3e90d95382835568baf34544720857ac3d79d388`，开始时工作区干净。新增根目录 `start_power_monitor_sim.bat`：从脚本所在目录使用本仓 `.venv` 启动 `scripts.power_monitor_sim`，默认端口 `18865`，追加参数可覆盖端口或选择故障模式；解释器缺失或启动失败时暂停显示错误，正常返回时保留退出码。`.gitignore` 为该入口增加单文件例外，避免被既有 `*.bat` 规则忽略；同步服务指南和 AtomPilot 对接说明。
+
+从仓库外 `C:\Windows\Temp` 执行 `cmd /c C:\ArrayController3\services\ART_Oscilloscope-\start_power_monitor_sim.bat --help`，正常显示模拟服务帮助并以 `0` 退出，验证目录切换、解释器选择和参数转发。未实际绑定端口或启动设备；本次只添加启动包装，未重复运行 Python 功能测试。文档治理与 `git diff --check` 通过。
+
 ## 2026-12-26 AtomPilot 联调用精简 PowerMonitor 替身（工作树）
 
 基线为 `codex/vue` 的 `6a80ea3ffe998e9efa4839c74264d9ba63a15b74`，开始时工作区干净。本次新增 `scripts/power_monitor_sim.py` 与 `tests/test_power_monitor_sim.py`，登记 `remote` 测试分类并同步架构、回归职责和服务指南；生产 RPyC、采集、反馈和前端实现未修改。

@@ -225,7 +225,9 @@ source_commit: b3597c93d86865ede75603a00a75864f1366421c
 
 [scripts/power_monitor_sim.py](../../scripts/power_monitor_sim.py) 是独立的协议替身，仅供同机 AtomPilot 联调。不启动 `ScopeApplication`、采集、PID 或输出，不读取配置、不写状态文件；退出后内存状态丢弃。不要使用 `start.bat` 启动这个替身。
 
-在本仓库根目录运行（终端保持开启，`Ctrl+C` 退出）：
+直接双击根目录 [start_power_monitor_sim.bat](../../start_power_monitor_sim.bat)，默认使用 `18865`。脚本使用本仓 `.venv`，支持追加 `--port` 和 `--mode`，失败时暂停显示错误。
+
+也可在本仓库根目录运行以下命令（终端保持开启，`Ctrl+C` 退出）：
 
 ```powershell
 & .\.venv\Scripts\python.exe -X utf8 -m scripts.power_monitor_sim --port 18865

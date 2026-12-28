@@ -18,6 +18,8 @@ source_commit: 078ee27d96823562631de64cbff4e8a67c17c223
 
 ## 1. 启动模拟服务
 
+双击仓库根目录的 [start_power_monitor_sim.bat](../../start_power_monitor_sim.bat) 即可启动，默认监听 `127.0.0.1:18865`。脚本自动切换到仓库目录，使用本仓 `.venv`；环境缺失或启动失败会保留窗口显示错误。命令行也可运行 `start_power_monitor_sim.bat --mode write-timeout`，或追加 `--port` 覆盖默认端口。
+
 在 ART_Oscilloscope- 仓库根目录，使用已有项目环境：
 
 ```powershell

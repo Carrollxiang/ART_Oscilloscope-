@@ -47,6 +47,7 @@ test_hardware.py
 
 # bat
 *.bat
+!/start_power_monitor_sim.bat
 
 # Hardware interface modules (in development)
 rtmq/
