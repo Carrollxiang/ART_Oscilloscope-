@@ -14,6 +14,8 @@ source_commit: b3597c93d86865ede75603a00a75864f1366421c
 
 本页区分已提交基线、工作树验证和历史观察。接口以 [反馈规范](../specs/FEEDBACK_SPEC.md)、[EventBus 规范](../specs/EVENTBUS_SPEC.md) 及 [历史记录规范](../specs/HISTORY_SPEC.md) 为准。
 
+本地 AtomPilot 联调的 PowerMonitor 模拟入口和独立 BAT 默认均使用 `127.0.0.1:20010`，实机服务默认端口不变。启动与连接见[对接指南](../guides/ATOMPILOT_POWER_MONITOR_HANDOFF.md)。以下带日期记录保留原验证范围。
+
 ## 2026-12-26 PowerMonitor 模拟服务独立 bat 入口（工作树）
 
 基线 `codex/vue` 的 `3e90d95382835568baf34544720857ac3d79d388`，开始时工作区干净。新增根目录 `start_power_monitor_sim.bat`：从脚本所在目录使用本仓 `.venv` 启动 `scripts.power_monitor_sim`，默认端口 `18865`，追加参数可覆盖端口或选择故障模式；解释器缺失或启动失败时暂停显示错误，正常返回时保留退出码。`.gitignore` 为该入口增加单文件例外，避免被既有 `*.bat` 规则忽略；同步服务指南和 AtomPilot 对接说明。

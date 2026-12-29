@@ -14,7 +14,7 @@ from rpyc.utils.server import ThreadedServer
 MODES = ("normal", "read-offline", "write-timeout", "mismatch-worker", "mismatch-value")
 
 
-def make_server(port: int = 18864, mode: str = "normal") -> ThreadedServer:
+def make_server(port: int = 20010, mode: str = "normal") -> ThreadedServer:
     """Create one loopback server; all its connections share in-memory setpoints."""
     if mode not in MODES:
         raise ValueError(f"unknown mode: {mode}")
@@ -75,7 +75,7 @@ def make_server(port: int = 18864, mode: str = "normal") -> ThreadedServer:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=18864, help="loopback port; 0 selects a free port")
+    parser.add_argument("--port", type=int, default=20010, help="loopback port; 0 selects a free port")
     parser.add_argument("--mode", choices=MODES, default="normal")
     args = parser.parse_args(argv)
     if not 0 <= args.port <= 65535:

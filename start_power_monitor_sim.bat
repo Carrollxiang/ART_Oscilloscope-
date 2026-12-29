@@ -15,7 +15,7 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 rem Extra arguments can override the default port or select a fault mode.
-".venv\Scripts\python.exe" -X utf8 -m scripts.power_monitor_sim --port 18865 %*
+".venv\Scripts\python.exe" -X utf8 -m scripts.power_monitor_sim --port 20010 %*
 set "result=%errorlevel%"
 popd
 

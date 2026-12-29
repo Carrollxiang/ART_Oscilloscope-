@@ -18,16 +18,16 @@ source_commit: 078ee27d96823562631de64cbff4e8a67c17c223
 
 ## 1. 启动模拟服务
 
-双击仓库根目录的 [start_power_monitor_sim.bat](../../start_power_monitor_sim.bat) 即可启动，默认监听 `127.0.0.1:18865`。脚本自动切换到仓库目录，使用本仓 `.venv`；环境缺失或启动失败会保留窗口显示错误。命令行也可运行 `start_power_monitor_sim.bat --mode write-timeout`，或追加 `--port` 覆盖默认端口。
+双击仓库根目录的 [start_power_monitor_sim.bat](../../start_power_monitor_sim.bat) 即可启动，默认监听 `127.0.0.1:20010`。脚本自动切换到仓库目录，使用本仓 `.venv`；环境缺失或启动失败会保留窗口显示错误。命令行也可运行 `start_power_monitor_sim.bat --mode write-timeout`，或追加 `--port` 覆盖默认端口。
 
 在 ART_Oscilloscope- 仓库根目录，使用已有项目环境：
 
 ```powershell
 Set-Location C:\ArrayController3\services\ART_Oscilloscope-
-& .\.venv\Scripts\python.exe -X utf8 -m scripts.power_monitor_sim --port 18865
+& .\.venv\Scripts\python.exe -X utf8 -m scripts.power_monitor_sim --port 20010
 ```
 
-看到 `PowerMonitor simulator 127.0.0.1:18865 mode=normal` 后即可连接。保持终端开启，`Ctrl+C` 退出；不要启动 `start.bat` 或实机服务。端口占用时可另选端口，也可用 `--port 0` 自动分配，以启动输出为准。没有后台守护或额外配置文件。
+看到 `PowerMonitor simulator 127.0.0.1:20010 mode=normal` 后即可连接。保持终端开启，`Ctrl+C` 退出；不要启动 `start.bat` 或实机服务。端口占用时可另选端口，也可用 `--port 0` 自动分配，以启动输出为准。没有后台守护或额外配置文件。
 
 每次启动的初值：
 
@@ -46,7 +46,7 @@ Set-Location C:\ArrayController3\services\ART_Oscilloscope-
 import rpyc
 from atompilot.adapters import ControlAdapters, ControlBindings
 
-SIM_PORT = 18865  # 与模拟服务启动输出一致
+SIM_PORT = 20010  # 与模拟服务启动输出一致
 
 def connect_sim(host, port, *, config):
     if (host, port) != ("192.168.1.20", 18864):
@@ -116,7 +116,7 @@ print("PowerMonitor 联调通过")
 停止当前模拟服务后，用相同端口加 `--mode` 重启。每种模式持续作用于所有匹配请求，不需要配置调用次数。
 
 ```powershell
-& .\.venv\Scripts\python.exe -X utf8 -m scripts.power_monitor_sim --port 18865 --mode write-timeout
+& .\.venv\Scripts\python.exe -X utf8 -m scripts.power_monitor_sim --port 20010 --mode write-timeout
 ```
 
 | mode | 触发方式 | 服务行为与 AtomPilot 预期 |
@@ -139,4 +139,4 @@ print("PowerMonitor 联调通过")
 - 连到了 `192.168.1.20`：实际执行入口没有使用注入的 `connect_sim`；停止该调用并检查装配。
 - 重复运行示例时首次 `changed=True` 断言失败：服务还保留上次状态，重启为全新初值后重试。
 - 无法导入 `atompilot`：在 AtomPilot 环境执行，按其项目方式安装或配置 `src` 搜索路径；不需要在示波器运行时引入 AtomPilot 依赖。
-- 只需排查连接：用 `rpyc.connect("127.0.0.1", 18865, config={"allow_pickle": False})`，连接内读取 `conn.root.get_feedback_worker("w10")["worker"]["preset_value"]`。
+- 只需排查连接：用 `rpyc.connect("127.0.0.1", 20010, config={"allow_pickle": False})`，连接内读取 `conn.root.get_feedback_worker("w10")["worker"]["preset_value"]`。
